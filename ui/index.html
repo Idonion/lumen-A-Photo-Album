@@ -396,14 +396,27 @@ function syncLib(l){
   lib.folders = (l.folders || []).slice();
   lib.selection = new Set(l.selection || []);
 }
-let selSeq = 0;
+/* 目录库的所有写操作走同一条串行队列：
+   - 磁盘上的执行顺序 = 用户点击顺序，不会出现 remove 与 add/select 互相覆盖；
+   - 只有「最后一次」操作的响应允许覆盖本地状态，先发后到的响应一律丢弃，
+     否则晚到的 remove 返回值会把刚删掉的目录又画回侧边栏。 */
+let libQueue = Promise.resolve();
+let libToken = 0;
+
+function queueLib(fn){
+  const token = ++libToken;
+  const run = libQueue.then(fn, fn);
+  libQueue = run.catch(()=>{});
+  return run.then(l=>{
+    if (l && token === libToken) syncLib(l);
+    return l;
+  }).catch(()=>null);
+}
+
 function persistSelection(){
   if (!HOST || !HOST.lib) return;
-  const seq = ++selSeq;
   const snapshot = [...lib.selection];
-  HOST.lib.select(snapshot)
-    .then(l => { if (seq === selSeq) syncLib(l); })
-    .catch(()=>{});
+  queueLib(()=>HOST.lib.select(snapshot));
 }
 
 function setItems(rawList, label, keepScroll){
@@ -502,9 +515,8 @@ function renderSidebar(){
     del.title = "从列表移除（不删除磁盘文件）";
     del.addEventListener("click", async e => {
       e.stopPropagation();
-      const l = await HOST.lib.remove(p);
-      syncLib(l);
       lib.scans.delete(p);
+      await queueLib(()=>HOST.lib.remove(p));
       renderSidebar();
       loadSelected(true);
     });
@@ -533,9 +545,8 @@ async function pickFolder(){
   if (DESKTOP && HOST.lib){
     const p = await HOST.pickFolder();
     if (!p) return;
-    const l = await HOST.lib.add(p);
-    syncLib(l);
     lib.scans.delete(p);
+    await queueLib(()=>HOST.lib.add(p));
     await loadSelected(false);
     renderSidebar();
     return;
@@ -837,8 +848,10 @@ function loadThumb(tile){
 
 /* 视频没有 Rust 侧解码能力，先由网页抽帧，再把结果交给 Rust 落盘 */
 function videoFrameFallback(tile, item, img){
+  const fail = ()=>showPlaceholder(tile, item, "预览暂不可用");
   genPoster(item).then(res=>{
-    if (!res){ showPlaceholder(tile, item, "预览不可用"); return; }
+    /* 抽不到有效帧就不落盘：宁可不缓存，也不要再存一张纯黑图 */
+    if (!res || !res.poster){ fail(); return; }
     item._poster = res.poster;
     item._dur = res.duration;
     item._w = res.w;
@@ -849,7 +862,7 @@ function videoFrameFallback(tile, item, img){
     if (HOST && HOST.saveThumb){
       HOST.saveThumb(item.path, item.mtime, item.size, res.poster, res.duration).catch(()=>{});
     }
-  });
+  }).catch(fail);
 }
 
 function addBadge(tile, text){
@@ -860,52 +873,164 @@ function addBadge(tile, text){
   tile.appendChild(b);
 }
 
-/* ---------------- 视频抽帧 ---------------- */
-const posterCanvas = document.createElement("canvas");
-const posterCtx = posterCanvas.getContext("2d");
+/* ---------------- 视频抽帧 ----------------
+   要害：必须等到真的有一帧解码上屏再 drawImage。
+   旧实现用 setTimeout 盲抽，常常画在空画布上，导出纯黑 JPEG 还被写进磁盘缓存。
+   现在的做法：多个时间点各抽一帧，按「高光 + 平均亮度」选出信息量最大的一帧。 */
+const POSTER_AT = [0.06, 0.25, 0.45, 0.7];   // 相对时长的候选点
+const POSTER_TIMEOUT = 15000;
+const POSTER_SAMPLE = 48;                     // 打分用的小画布边长
 
-function genPoster(item){
-  return new Promise((resolve)=>{
-    const v = document.createElement("video");
-    v.muted = true; v.playsInline = true; v.preload = "auto";
-    /* Tauri 的 asset 协议与页面不同源，必须声明 CORS 否则画布被污染、无法导出封面 */
-    v.crossOrigin = "anonymous";
-    let settled = false;
-    const timer = setTimeout(()=>finish(null), 6000);
-
-    function finish(res){
-      if (settled) return;
-      settled = true;
+function waitEvent(t, name, ms){
+  return new Promise((res, rej)=>{
+    const timer = setTimeout(()=>{ cleanup(); rej(new Error("timeout:" + name)); }, ms);
+    function ok(){ cleanup(); res(); }
+    function bad(){ cleanup(); rej(new Error("media:" + name)); }
+    function cleanup(){
       clearTimeout(timer);
-      v.removeAttribute("src");
-      try { v.load(); } catch(e){}
-      resolve(res);
+      t.removeEventListener(name, ok);
+      t.removeEventListener("error", bad);
     }
-    v.onerror = ()=>finish(null);
-    v.onloadeddata = ()=>{
-      try {
-        const d = isFinite(v.duration) ? v.duration : 0;
-        v.currentTime = d > 0 ? Math.min(0.2, d * 0.1) : 0.01;
-      } catch(e){ finish(null); }
-    };
-    v.onseeked = draw;
-
-    function draw(){
-      if (settled) return;
-      try {
-        const w = v.videoWidth, h = v.videoHeight;
-        if (!w || !h){ finish(null); return; }
-        const scale = Math.min(1, 560 / Math.max(w, h));
-        posterCanvas.width = Math.max(1, Math.round(w * scale));
-        posterCanvas.height = Math.max(1, Math.round(h * scale));
-        posterCtx.drawImage(v, 0, 0, posterCanvas.width, posterCanvas.height);
-        const poster = posterCanvas.toDataURL("image/jpeg", 0.72);
-        finish({ poster, duration: isFinite(v.duration) ? v.duration : 0, w, h });
-      } catch(e){ finish(null); }
-    }
-    setTimeout(draw, 400);
-    v.src = urlOf(item);
+    t.addEventListener(name, ok);
+    t.addEventListener("error", bad);
   });
+}
+
+function seekVideoTo(v, t, ms){
+  return new Promise((res)=>{
+    if (!ms) ms = 2500;
+    let settled = false;
+    const timer = setTimeout(()=>{ if (!settled){ settled = true; res(false); } }, ms);
+    const onSeek = ()=>{ if (!settled){ settled = true; clearTimeout(timer); res(true); } };
+    v.addEventListener("seeked", onSeek, { once: true });
+    try {
+      if (Math.abs(v.currentTime - t) < 0.005){ onSeek(); return; }
+      v.currentTime = t;
+    } catch(e){ onSeek(); }
+  });
+}
+
+/* requestVideoFrameCallback 才是「这一帧已经渲染」的可靠信号 */
+function waitFrame(v){
+  return new Promise((res)=>{
+    if (typeof v.requestVideoFrameCallback === "function"){
+      const timer = setTimeout(res, 900);
+      v.requestVideoFrameCallback(()=>{ clearTimeout(timer); res(); });
+    } else {
+      requestAnimationFrame(()=>requestAnimationFrame(res));
+    }
+  });
+}
+
+function percentileOf(hist, total, q){
+  const target = total * q;
+  let acc = 0;
+  for (let i = 0; i < 256; i++){
+    acc += hist[i];
+    if (acc >= target) return i;
+  }
+  return 255;
+}
+
+function posterTimes(dur){
+  if (!(dur > 0)) return [0.1];
+  const out = [];
+  for (const p of POSTER_AT){
+    const t = Math.min(Math.max(dur * p, 0.05), Math.max(dur - 0.1, 0.05));
+    if (!out.some(x=>Math.abs(x - t) < 0.08)) out.push(t);
+  }
+  return out;
+}
+
+async function genPoster(item){
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.preload = "auto";
+  /* asset 协议与页面不同源，不声明 CORS 画布会被污染、toDataURL 直接抛错 */
+  v.crossOrigin = "anonymous";
+  /* 脱离文档的 video 在 WebView2 里可能一帧都拿不到，放视口外但保持可渲染 */
+  v.style.cssText = "position:fixed;left:-20000px;top:0;width:2px;height:2px;pointer-events:none";
+  document.body.appendChild(v);
+
+  const sctx = (function(){
+    const c = document.createElement("canvas");
+    c.width = POSTER_SAMPLE; c.height = POSTER_SAMPLE;
+    return c.getContext("2d", { willReadFrequently: true });
+  })();
+
+  const alive = { ok: true };
+  const guard = setTimeout(()=>{ alive.ok = false; }, POSTER_TIMEOUT);
+  const cleanup = ()=>{
+    clearTimeout(guard);
+    v.removeAttribute("src");
+    try { v.load(); } catch(e){}
+    v.remove();
+  };
+
+  try {
+    const reading = waitEvent(v, "loadeddata", 8000);
+    v.src = urlOf(item);
+    await reading;
+
+    const dur = isFinite(v.duration) ? v.duration : 0;
+    let best = null;
+
+    for (const t of posterTimes(dur)){
+      if (!alive.ok) return null;
+      await seekVideoTo(v, t);
+      await waitFrame(v);
+
+      const w = v.videoWidth, h = v.videoHeight;
+      if (!w || !h) continue;
+
+      let px;
+      try {
+        sctx.clearRect(0, 0, POSTER_SAMPLE, POSTER_SAMPLE);
+        sctx.drawImage(v, 0, 0, POSTER_SAMPLE, POSTER_SAMPLE);
+        px = sctx.getImageData(0, 0, POSTER_SAMPLE, POSTER_SAMPLE).data;
+      } catch(e){ return null; }
+
+      const hist = new Uint32Array(256);
+      let opaque = 0, sum = 0;
+      for (let i = 0; i < px.length; i += 4){
+        if (px[i+3] > 8) opaque++;
+        const l = ((px[i]*299 + px[i+1]*587 + px[i+2]*114) / 1000) | 0;
+        hist[l]++;
+        sum += l;
+      }
+      /* 全透明 = 这帧根本没解出来，直接换下一个时间点，别把黑图当封面 */
+      if (!opaque) continue;
+
+      const total = px.length / 4;
+      const hi = percentileOf(hist, total, 0.99);
+      const score = hi * 3 + sum / total;
+      if (!best || score > best.score) best = { t, score, hi, mean: sum / total };
+    }
+
+    if (!best) return null;
+    if (!alive.ok) return null;
+
+    /* 回到得分最高的时间点，全尺寸渲染一次 */
+    await seekVideoTo(v, best.t);
+    await waitFrame(v);
+    const w = v.videoWidth, h = v.videoHeight;
+    if (!w || !h) return null;
+
+    const scale = Math.min(1, 560 / Math.max(w, h));
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const posterCanvas = document.createElement("canvas");
+    posterCanvas.width = cw;
+    posterCanvas.height = ch;
+    posterCanvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
+    const poster = posterCanvas.toDataURL("image/jpeg", 0.75);
+    if (!poster || poster.length < 256) return null;
+
+    return { poster, duration: dur, w, h, hi: best.hi, mean: best.mean };
+  } catch(e){
+    return null;
+  } finally {
+    cleanup();
+  }
 }
 
 /* ---------------- 悬停预览 ---------------- */

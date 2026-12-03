@@ -51,6 +51,11 @@ struct FolderScan {
     items: Vec<Item>,
 }
 
+/// 状态文件格式版本。
+/// 0/缺失 = 旧版（只有 lastFolder），需要迁移一次；
+/// 1 起不再用「folders 为空」判断是否需要迁移，避免用户删空目录后被 lastFolder 复活。
+const LIB_VER: u8 = 2;
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Library {
@@ -58,6 +63,17 @@ struct Library {
     selection: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_folder: Option<String>,
+    #[serde(default)]
+    ver: u8,
+}
+
+/// 所有会改写 state.json 的命令都串行执行。
+/// 否则并发 remove/add 会各自读到旧快照再写回，把已删除的目录留在磁盘上
+/// （实测三个并发 remove 最终磁盘仍残留条目）。
+static LIB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lib_guard() -> std::sync::MutexGuard<'static, ()> {
+    LIB_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn ext_of(name: &str) -> String {
@@ -165,20 +181,29 @@ fn load_library(app: &tauri::AppHandle) -> Library {
         .and_then(|t| serde_json::from_str::<Library>(&t).ok())
         .unwrap_or_default();
 
-    // 兼容只有 lastFolder 的旧状态
-    if lib.folders.is_empty() {
-        if let Some(old) = lib.last_folder.clone() {
-            if Path::new(&old).is_dir() {
-                lib.folders.push(old.clone());
-                lib.selection.push(old);
+    // 兼容只有 lastFolder 的旧状态：只迁移一次，迁移后写回版本号。
+    // 不能再用「folders 为空」当判据——用户把目录全删掉时它同样是空的。
+    let mut dirty = false;
+    if lib.ver < LIB_VER {
+        if lib.folders.is_empty() {
+            if let Some(old) = lib.last_folder.clone() {
+                if Path::new(&old).is_dir() {
+                    lib.folders.push(old.clone());
+                    lib.selection.push(old);
+                }
             }
         }
+        lib.ver = LIB_VER;
+        dirty = true;
     }
 
     lib.folders.retain(|p| Path::new(p).is_dir());
     lib.folders.dedup();
     lib.selection.retain(|p| lib.folders.contains(p));
 
+    if dirty {
+        save_library(app, &lib);
+    }
     lib
 }
 
@@ -204,6 +229,10 @@ fn trim_path(p: &str) -> String {
 /* ---------------- 缩略图缓存 ---------------- */
 const THUMB_MAX: u32 = 512;
 const THUMB_QUALITY: u8 = 82;
+/// 缩略图缓存格式版本。抽帧逻辑变了就 +1，启动时整体作废旧缓存
+/// （v2：修复视频封面被写成纯黑图的问题）
+const CACHE_VER: &str = "2";
+const CACHE_VER_FILE: &str = ".version";
 
 #[derive(Serialize)]
 struct Thumb {
@@ -293,6 +322,28 @@ fn make_thumb(src: &str, dst: &Path) -> bool {
     enc.encode_image(&rgb).is_ok()
 }
 
+/// 缓存里可能残留旧逻辑生成的坏数据（例如纯黑的视频封面），
+/// 版本号不一致就整目录清空，让缩略图重新生成一次
+fn ensure_cache_ver(dir: &Path) {
+    let _ = fs::create_dir_all(dir);
+    let marker = dir.join(CACHE_VER_FILE);
+    let same = fs::read_to_string(&marker)
+        .map(|s| s.trim() == CACHE_VER)
+        .unwrap_or(false);
+    if same {
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name().map(|n| n != CACHE_VER_FILE).unwrap_or(false) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let _ = fs::write(marker, CACHE_VER);
+}
+
 /// 30 天未更新的缓存文件在启动时清掉，避免无限增长
 fn prune_thumbs(app: &tauri::AppHandle) {
     let dir = match thumbs_dir(app) {
@@ -305,6 +356,9 @@ fn prune_thumbs(app: &tauri::AppHandle) {
     };
     let cutoff = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
     for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy() == CACHE_VER_FILE {
+            continue;
+        }
         if let Ok(meta) = entry.metadata() {
             if let Ok(modified) = meta.modified() {
                 if modified < cutoff {
@@ -331,11 +385,13 @@ async fn pick_folder() -> Option<String> {
 
 #[tauri::command]
 fn get_library(app: tauri::AppHandle) -> Library {
+    let _g = lib_guard();
     load_library(&app)
 }
 
 #[tauri::command]
 fn add_folder(app: tauri::AppHandle, path: String) -> Library {
+    let _g = lib_guard();
     let p = trim_path(&path);
     let mut lib = load_library(&app);
     if Path::new(&p).is_dir() {
@@ -353,6 +409,7 @@ fn add_folder(app: tauri::AppHandle, path: String) -> Library {
 
 #[tauri::command]
 fn remove_folder(app: tauri::AppHandle, path: String) -> Library {
+    let _g = lib_guard();
     let p = trim_path(&path);
     let mut lib = load_library(&app);
     lib.folders.retain(|f| f != &p);
@@ -363,6 +420,7 @@ fn remove_folder(app: tauri::AppHandle, path: String) -> Library {
 
 #[tauri::command]
 fn set_selection(app: tauri::AppHandle, paths: Vec<String>) -> Library {
+    let _g = lib_guard();
     let mut lib = load_library(&app);
     lib.selection = paths
         .into_iter()
@@ -473,6 +531,10 @@ fn main() {
 
     tauri::Builder::default()
         .setup(|app| {
+            /* 必须在任何 thumb 调用之前跑完，否则会先命中旧版坏缓存 */
+            if let Some(dir) = thumbs_dir(app.handle()) {
+                ensure_cache_ver(&dir);
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || prune_thumbs(&handle));
             Ok(())
