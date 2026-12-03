@@ -42,3 +42,5 @@ Desktop.ini
 # ---------- Release 产物 ----------
 # 安装包与可执行文件通过 GitHub Releases 分发，不进仓库。
 # 若本地需要暂存构建结果，放在 target/ 下即可被上面规则忽略。
+
+/.workbuddy/
