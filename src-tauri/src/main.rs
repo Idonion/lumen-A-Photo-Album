@@ -226,6 +226,28 @@ fn trim_path(p: &str) -> String {
     s
 }
 
+/* ---------------- asset 协议访问范围 ---------------- */
+/// 相册天然要读用户任意目录，所以白名单不能在 tauri.conf.json 里写死成 `**`，
+/// 只能随「用户主动添加的目录」和缩略图缓存目录逐个放开。
+/// 配置里的 scope 留空，这里补齐；进程重启后 scope 是空的，setup 里需要重建一次，
+/// 否则上次添加的目录图片会全部加载失败。
+fn allow_media_dir(app: &tauri::AppHandle, dir: &Path) {
+    if dir.is_dir() {
+        let _ = app.asset_protocol_scope().allow_directory(dir, true);
+    }
+}
+
+fn allow_library_dirs(app: &tauri::AppHandle, lib: &Library) {
+    for f in &lib.folders {
+        allow_media_dir(app, Path::new(f));
+    }
+    // 缓存目录首次运行时还不存在，这里不能依赖它已创建（也不能用 is_dir 过滤），
+    // 否则第一次启动的缩略图会全部加载失败，重启一次才恢复正常
+    if let Some(dir) = thumbs_dir(app) {
+        let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+    }
+}
+
 /* ---------------- 缩略图缓存 ---------------- */
 const THUMB_MAX: u32 = 512;
 const THUMB_QUALITY: u8 = 82;
@@ -395,6 +417,9 @@ fn add_folder(app: tauri::AppHandle, path: String) -> Library {
     let p = trim_path(&path);
     let mut lib = load_library(&app);
     if Path::new(&p).is_dir() {
+        // 先放开 asset 白名单，再落盘。目录已存在但未授权时，缩略图会因
+        // asset 协议被拒而显示为空白。
+        allow_media_dir(&app, Path::new(&p));
         if !lib.folders.contains(&p) {
             lib.folders.push(p.clone());
         }
@@ -516,10 +541,10 @@ fn reveal(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    Command::new("cmd")
-        .arg("/C")
-        .arg("start")
-        .arg("")
+    // 不能用 `cmd /C start "" <path>`：cmd 会把文件名里的 & | ^ ( ) 当命令分隔符，
+    // 一个叫 `a&calc.jpg` 的合法文件名就能让「原始文件」变成执行任意命令。
+    // explorer 直接接收路径字符串，不经过 shell 解析。
+    Command::new("explorer")
         .arg(&path)
         .spawn()
         .map(|_| ())
@@ -531,11 +556,15 @@ fn main() {
 
     tauri::Builder::default()
         .setup(|app| {
+            let handle = app.handle().clone();
+            /* asset scope 是运行时状态，重启后为空，按已保存的目录重建一次 */
+            let lib = load_library(&handle);
+            allow_library_dirs(&handle, &lib);
+
             /* 必须在任何 thumb 调用之前跑完，否则会先命中旧版坏缓存 */
-            if let Some(dir) = thumbs_dir(app.handle()) {
+            if let Some(dir) = thumbs_dir(&handle) {
                 ensure_cache_ver(&dir);
             }
-            let handle = app.handle().clone();
             std::thread::spawn(move || prune_thumbs(&handle));
             Ok(())
         })

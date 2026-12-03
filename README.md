@@ -48,7 +48,7 @@
 
 | 层 | 选型 |
 | --- | --- |
-| 壳 | Tauri 2（`protocol-asset` 开启，CSP 关闭） |
+| 壳 | Tauri 2（`protocol-asset` 开启，scope 按添加的目录逐个放行；CSP 为显式策略，阻断外部请求） |
 | 后端 | Rust 2021，`walkdir` 遍历、`image` 解码、`kamadak-exif` 方向、`rfd` 目录选择、`base64` 回写封面 |
 | 前端 | 原生 HTML + CSS + ES5 风格 JS，单文件，无框架、无构建 |
 | 打包 | NSIS 安装包，`lto = "thin"`、`opt-level = "s"`、`strip`、`panic = "abort"` |
