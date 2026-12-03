@@ -1,0 +1,1189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumen</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#0a0a0c;--panel:#131316;--line:#26262b;--line2:#33333a;
+  --text:#f1f1f3;--muted:#8b8b95;--dim:#5d5d66;--accent:#4c8dff;
+  --tile:150px;--gap:4px;
+}
+html,body{margin:0;height:100%;background:var(--bg)}
+body{
+  color:var(--text);overflow:hidden;display:flex;
+  font:14px/1.5 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;user-select:none;
+}
+
+/* ---------- 侧边栏 ---------- */
+#sidebar{
+  width:238px;flex:0 0 238px;height:100vh;display:flex;flex-direction:column;
+  border-right:1px solid var(--line);background:#0c0c0f;transition:margin-left .18s;
+}
+#sidebar.hidden{margin-left:-238px}
+#main{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh}
+.side-head{display:flex;align-items:center;gap:8px;padding:15px 14px 9px;flex:0 0 auto}
+.side-title{font-size:12.5px;color:var(--muted);letter-spacing:.5px;flex:1}
+#sideCount{font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}
+#chkAll, .fitem input{margin:0;accent-color:var(--accent);cursor:pointer;flex:0 0 auto;width:14px;height:14px}
+#folderList{flex:1;overflow-y:auto;padding:2px 8px 8px}
+#folderList::-webkit-scrollbar{width:8px}
+#folderList::-webkit-scrollbar-thumb{background:#26262d;border-radius:8px}
+.fitem{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;cursor:pointer;transition:background .12s}
+.fitem:hover{background:#17171c}
+.fitem.active{background:#191c24;box-shadow:inset 2px 0 0 var(--accent)}
+.fmain{min-width:0;flex:1}
+.fname{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
+.fpath{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.fdel{opacity:0;width:20px;height:20px;border-radius:5px;color:var(--dim);font-size:15px;line-height:1;display:grid;place-items:center;flex:0 0 auto;transition:opacity .12s,background .12s}
+.fitem:hover .fdel{opacity:1}
+.fdel:hover{background:#2c2c36;color:var(--text)}
+.side-add{margin:6px 14px 14px;height:32px;border-radius:8px;border:1px dashed var(--line2);color:var(--muted);font-size:12.5px;transition:border-color .15s,color .15s}
+.side-add:hover{border-color:var(--accent);color:var(--text)}
+#sidebarToggle{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--muted);flex:0 0 auto}
+#sidebarToggle:hover{background:#1d1d24;color:var(--text)}
+#sidebarToggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+select{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:5px 8px;outline:none}
+
+#topbar{
+  height:58px;display:flex;align-items:center;gap:14px;padding:0 18px;
+  border-bottom:1px solid var(--line);background:rgba(10,10,12,.86);
+  backdrop-filter:blur(16px);position:relative;z-index:30;
+}
+#brand{display:flex;align-items:center;gap:9px;font-weight:600;letter-spacing:.2px}
+#brand .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px rgba(76,141,255,.7)}
+#meta{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34vw}
+#meta b{color:var(--text);font-weight:500}
+.spacer{flex:1}
+.btn{
+  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;
+  border-radius:8px;border:1px solid var(--line2);color:var(--text);
+  background:#191a1e;transition:background .15s,border-color .15s;white-space:nowrap;font-size:13px;
+}
+.btn:hover{background:#22232a;border-color:#43434d}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:#3d7df0}
+.btn:disabled{opacity:.35;cursor:not-allowed}
+#search{
+  height:32px;width:180px;padding:0 10px;border-radius:8px;
+  border:1px solid var(--line2);background:#191a1e;color:var(--text);
+  outline:none;font:inherit;font-size:13px;transition:border-color .15s,width .2s;
+}
+#search:focus{border-color:var(--accent);width:220px}
+#zoomWrap{display:flex;align-items:center;gap:8px;color:var(--dim)}
+#zoom{width:90px;accent-color:var(--accent);cursor:pointer}
+
+#content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 14px 90px}
+#content::-webkit-scrollbar{width:12px}
+#content::-webkit-scrollbar-thumb{background:#2c2c33;border-radius:8px;border:3px solid var(--bg)}
+#content::-webkit-scrollbar-thumb:hover{background:#3d3d46}
+
+.group-head{
+  position:sticky;top:0;z-index:10;padding:16px 4px 8px;
+  background:rgba(10,10,12,.88);backdrop-filter:blur(14px);
+  font-size:15px;font-weight:500;display:flex;align-items:baseline;gap:10px;
+}
+.group-head span{font-size:12px;color:var(--dim);font-weight:400}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--tile),1fr));gap:var(--gap);margin-bottom:12px}
+
+.tile{
+  position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;
+  background:#17171b;cursor:pointer;contain:content;
+}
+.tile img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .35s cubic-bezier(.2,.7,.3,1)}
+.tile:hover img{transform:scale(1.045)}
+.tile::after{
+  content:"";position:absolute;inset:0;border-radius:8px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);pointer-events:none;
+}
+.ph{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;color:var(--dim);font-size:12px;letter-spacing:.4px;text-align:center;padding:8px;
+}
+.ph .ext{font-size:20px;font-weight:600;color:#4a4a54;letter-spacing:1px}
+.badge{
+  position:absolute;right:6px;bottom:6px;z-index:3;
+  background:rgba(0,0,0,.62);color:#fff;font-size:11px;font-variant-numeric:tabular-nums;
+  padding:2px 6px;border-radius:5px;display:flex;align-items:center;gap:4px;
+  backdrop-filter:blur(6px);
+}
+.play{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:44px;height:44px;border-radius:50%;z-index:2;
+  background:rgba(0,0,0,.45);backdrop-filter:blur(8px);
+  display:grid;place-items:center;transition:opacity .2s,transform .2s;
+  border:1px solid rgba(255,255,255,.25);
+}
+.play svg{width:16px;height:16px;margin-left:2px;fill:#fff}
+.tile:hover .play{opacity:0;transform:translate(-50%,-50%) scale(.8)}
+.prev{position:absolute;inset:0;z-index:2;opacity:0;transition:opacity .25s;background:#000;pointer-events:none}
+.prev.on{opacity:1}
+
+#empty{height:100%;display:grid;place-items:center;padding:40px}
+#drop{
+  width:min(620px,100%);border:1.5px dashed #33333c;border-radius:20px;
+  padding:56px 40px;text-align:center;transition:border-color .2s,background .2s;
+}
+#drop.hot{border-color:var(--accent);background:rgba(76,141,255,.06)}
+#drop h1{font-size:21px;font-weight:600;margin:0 0 10px;letter-spacing:.3px}
+#drop p{color:var(--muted);margin:0 0 26px;font-size:13.5px;line-height:1.75}
+#drop .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+#drop .hint{margin-top:26px;font-size:12px;color:var(--dim);line-height:1.9}
+#drop code{background:#1b1b20;padding:1px 6px;border-radius:5px;color:#a8a8b4;font-size:11.5px}
+
+#lb{position:fixed;inset:0;z-index:100;background:rgba(6,6,8,.97);display:none;flex-direction:column}
+#lb.on{display:flex}
+#lbBar{
+  height:54px;display:flex;align-items:center;gap:12px;padding:0 18px;
+  border-bottom:1px solid rgba(255,255,255,.07);flex-shrink:0;
+}
+#lbName{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38%}
+#lbInfo{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+#lbStage{flex:1;display:grid;place-items:center;position:relative;min-height:0;padding:18px}
+#lbStage img,#lbStage video{max-width:100%;max-height:100%;border-radius:6px;display:block;object-fit:contain;outline:none}
+#lbStage img{box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.nav{
+  position:absolute;top:50%;transform:translateY(-50%);z-index:5;
+  width:46px;height:46px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);
+  backdrop-filter:blur(8px);transition:background .15s;
+}
+.nav:hover{background:rgba(255,255,255,.16)}
+.nav.l{left:16px}.nav.r{right:16px}
+.nav svg{width:18px;height:18px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nav[disabled]{opacity:0;pointer-events:none}
+
+#toast{
+  position:fixed;left:50%;bottom:30px;transform:translate(-50%,14px);z-index:200;
+  background:#1e1f25;border:1px solid #34343e;color:var(--text);
+  padding:10px 16px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;
+  transition:opacity .22s,transform .22s;max-width:70vw;text-align:center;
+}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+#loading{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  display:none;flex-direction:column;align-items:center;gap:14px;color:var(--muted);font-size:13px;
+}
+#loading.on{display:flex}
+.spin{width:26px;height:26px;border:2.5px solid #2a2a31;border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (max-width:900px){#meta,#zoomWrap{display:none}#search{width:130px}#search:focus{width:160px}}
+</style>
+</head>
+<body>
+
+<aside id="sidebar">
+  <div class="side-head">
+    <input type="checkbox" id="chkAll" title="全选 / 取消全选">
+    <span class="side-title">图片目录</span>
+    <span id="sideCount">0</span>
+  </div>
+  <div id="folderList"></div>
+  <button class="side-add" id="btnAddFolder">+ 添加目录</button>
+</aside>
+
+<div id="main">
+<div id="topbar">
+  <button id="sidebarToggle" title="显示 / 隐藏目录列表">
+    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <div id="brand"><span class="dot"></span>Lumen</div>
+  <div id="meta">未加载文件夹</div>
+  <div class="spacer"></div>
+  <input id="search" type="search" placeholder="搜索文件名…" disabled>
+  <select id="filter" disabled>
+    <option value="all">全部</option>
+    <option value="image">仅图片</option>
+    <option value="video">仅视频</option>
+  </select>
+  <select id="sort" disabled>
+    <option value="date-desc">时间 新→旧</option>
+    <option value="date-asc">时间 旧→新</option>
+    <option value="name">名称</option>
+    <option value="size">文件大小</option>
+  </select>
+  <div id="zoomWrap">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="zoom" type="range" min="90" max="320" value="150" step="10">
+  </div>
+  <button class="btn" id="btnRescan" disabled>重新扫描</button>
+  <button class="btn primary" id="btnPick">选择文件夹</button>
+</div>
+
+<div id="content">
+  <div id="empty">
+    <div id="drop">
+      <h1 id="dropTitle">把文件夹拖进来</h1>
+      <p id="dropDesc">直接读取本地图片与视频，原文件不会被移动、复制或修改。<br>支持 JPG / PNG / GIF / WebP / AVIF / SVG / BMP / HEIC / RAW / PSD 等图片，<br>以及 MP4 / MOV / WebM / MKV 等视频。</p>
+      <div class="row">
+        <button class="btn primary" id="btnPick2">选择文件夹</button>
+        <button class="btn" id="btnFile">用文件选择器</button>
+      </div>
+      <div class="hint" id="dropHint">
+        推荐用 Chrome / Edge 打开，可记忆文件夹授权。<br>
+        视频<b>悬停自动静音预览</b>，点击进入大图播放。
+      </div>
+    </div>
+    <div id="loading"><div class="spin"></div><div id="loadTxt">正在读取…</div></div>
+  </div>
+  <div id="groups"></div>
+</div>
+</div>
+
+<div id="lb">
+  <div id="lbBar">
+    <div id="lbName"></div>
+    <div id="lbInfo"></div>
+    <div class="spacer"></div>
+    <button class="btn" id="lbReveal" style="display:none">在文件夹中显示</button>
+    <button class="btn" id="lbRaw">原始文件</button>
+    <button class="btn" id="lbClose">关闭</button>
+  </div>
+  <div id="lbStage">
+    <button class="nav l" id="lbPrev"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button class="nav r" id="lbNext"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
+</div>
+
+<div id="toast"></div>
+<input id="fileInput" type="file" multiple webkitdirectory style="display:none">
+
+<script>
+(function(){
+"use strict";
+
+const TAURI = (typeof window !== "undefined" && window.__TAURI__) ? window.__TAURI__ : null;
+const ELECTRON = (typeof window !== "undefined" && window.lumen) ? window.lumen : null;
+
+/* Tauri 适配层：把 Rust 命令包装成与 Electron preload 相同的形状，
+   界面代码不用关心底层是谁 */
+const HOST = TAURI ? (function(){
+  const invoke = TAURI.core.invoke;
+  const toUrl = TAURI.core.convertFileSrc;
+  return {
+    platform: "tauri",
+    lib: {
+      get: () => invoke("get_library"),
+      add: (p) => invoke("add_folder", { path: p }),
+      remove: (p) => invoke("remove_folder", { path: p }),
+      select: (paths) => invoke("set_selection", { paths: paths })
+    },
+    pickFolder: () => invoke("pick_folder"),
+    scan: (p) => invoke("scan_folders", { paths: [p] }).then(r => (r && r[0]) || null),
+    scanMany: (paths) => invoke("scan_folders", { paths: paths }),
+    thumb: (path, mtime, size, kind) => invoke("thumb", { path, mtime, size, kind }),
+    saveThumb: (path, mtime, size, dataUrl, duration) => invoke("save_thumb", { path, mtime, size, dataUrl, duration }),
+    reveal: (p) => { invoke("reveal", { path: p }).catch(()=>{}); },
+    openPath: async (p) => {
+      try { await invoke("open_path", { path: p }); return null; }
+      catch (e) { return String(e); }
+    },
+    mediaUrl: (p) => toUrl(p),
+    onFolderUpdated: () => {},
+    onMenu: () => {}
+  };
+})() : ELECTRON;
+
+const DESKTOP = !!HOST;
+
+const IMAGE_EXT = new Set(["jpg","jpeg","jpe","jfif","png","apng","gif","webp","avif","bmp","ico","svg","tif","tiff","heic","heif","jxl","psd","ai","raw","cr2","cr3","nef","arw","dng","orf","rw2"]);
+const VIDEO_EXT = new Set(["mp4","m4v","mov","webm","mkv","avi","ogv","ogg","3gp","wmv","flv","mpg","mpeg","ts","m2ts"]);
+
+const $ = (s) => document.querySelector(s);
+const el = {
+  meta:$("#meta"), content:$("#content"), groups:$("#groups"), empty:$("#empty"),
+  loading:$("#loading"), loadTxt:$("#loadTxt"), toast:$("#toast"),
+  search:$("#search"), filter:$("#filter"), sort:$("#sort"), zoom:$("#zoom"),
+  btnPick:$("#btnPick"), btnPick2:$("#btnPick2"), btnFile:$("#btnFile"),
+  btnRescan:$("#btnRescan"), fileInput:$("#fileInput"), drop:$("#drop"),
+  dropTitle:$("#dropTitle"), dropDesc:$("#dropDesc"), dropHint:$("#dropHint"),
+  lb:$("#lb"), lbName:$("#lbName"), lbInfo:$("#lbInfo"), lbStage:$("#lbStage"),
+  lbClose:$("#lbClose"), lbPrev:$("#lbPrev"), lbNext:$("#lbNext"), lbRaw:$("#lbRaw"), lbReveal:$("#lbReveal"),
+  sidebar:$("#sidebar"), folderList:$("#folderList"), chkAll:$("#chkAll"), sideCount:$("#sideCount"),
+  btnAddFolder:$("#btnAddFolder"), sidebarToggle:$("#sidebarToggle")
+};
+
+const state = {
+  items: [], view: [], root: null, folderName: "",
+  urls: [], lbIndex: -1, previewing: null, tiles: new Map()
+};
+
+/* ---------------- utils ---------------- */
+let toastTimer = null;
+function toast(msg, ms){
+  el.toast.textContent = msg;
+  el.toast.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>el.toast.classList.remove("on"), ms || 2600);
+}
+function extOf(name){
+  const i = name.lastIndexOf(".");
+  return i > 0 ? name.slice(i+1).toLowerCase() : "";
+}
+function fmtSize(b){
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b/1024).toFixed(0) + " KB";
+  if (b < 1073741824) return (b/1048576).toFixed(1) + " MB";
+  return (b/1073741824).toFixed(2) + " GB";
+}
+function fmtDur(s){
+  if (!isFinite(s) || s <= 0) return "";
+  s = Math.round(s);
+  const h = Math.floor(s/3600), m = Math.floor(s%3600/60), sec = s%60;
+  return (h ? h + ":" + String(m).padStart(2,"0") : String(m)) + ":" + String(sec).padStart(2,"0");
+}
+function fmtDate(ts){
+  const d = new Date(ts);
+  return d.getFullYear() + "年" + (d.getMonth()+1) + "月" + d.getDate() + "日";
+}
+function monthKey(ts){
+  const d = new Date(ts);
+  return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0");
+}
+function monthLabel(ts){
+  const d = new Date(ts);
+  return d.getFullYear() + "年" + (d.getMonth()+1) + "月";
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function urlOf(item){
+  if (DESKTOP) return HOST.mediaUrl(item.path);
+  if (!item._url){ item._url = URL.createObjectURL(item.file); state.urls.push(item._url); }
+  return item._url;
+}
+function kindOf(name){
+  const e = extOf(name);
+  if (IMAGE_EXT.has(e)) return "image";
+  if (VIDEO_EXT.has(e)) return "video";
+  return "other";
+}
+function normalize(raw){
+  const base = {
+    name: raw.name, path: raw.path || raw.name, size: raw.size || 0,
+    mtime: raw.mtime || Date.now(), kind: raw.kind || kindOf(raw.name),
+    ext: raw.ext || extOf(raw.name),
+    file: raw.file || null,
+    _url: null, _poster: null, _dur: 0, _w: 0, _h: 0, _posterTried: false
+  };
+  if (raw._poster){ base._poster = raw._poster; base._dur = raw._dur; base._w = raw._w; base._h = raw._h; base._posterTried = true; }
+  return base;
+}
+
+/* ---------------- 数据源 ---------------- */
+function resetUrls(){
+  state.urls.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(e){} });
+  state.urls = [];
+  state.tiles.clear();
+  state.previewing = null;
+}
+
+/* ---------------- 目录库 ---------------- */
+const lib = { folders: [], selection: new Set(), scans: new Map() };
+const thumbStore = new Map();
+
+function basename(p){
+  const s = String(p).replace(/[\\/]+$/, "");
+  const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+function syncLib(l){
+  if (!l) return;
+  lib.folders = (l.folders || []).slice();
+  lib.selection = new Set(l.selection || []);
+}
+let selSeq = 0;
+function persistSelection(){
+  if (!HOST || !HOST.lib) return;
+  const seq = ++selSeq;
+  const snapshot = [...lib.selection];
+  HOST.lib.select(snapshot)
+    .then(l => { if (seq === selSeq) syncLib(l); })
+    .catch(()=>{});
+}
+
+function setItems(rawList, label, keepScroll){
+  const prevScroll = keepScroll ? el.content.scrollTop : 0;
+  resetUrls();
+
+  const seen = new Set();
+  const list = [];
+  for (const raw of rawList){
+    if (raw.kind !== "image" && raw.kind !== "video") continue;
+    if (seen.has(raw.path)) continue;
+    seen.add(raw.path);
+    const it = normalize(raw);
+    const c = thumbStore.get(raw.path);
+    if (c && c.dur) it._dur = c.dur;
+    list.push(it);
+  }
+  state.items = list;
+  state.folderName = label || "";
+
+  if (!list.length){
+    el.meta.innerHTML = "<b>" + escapeHtml(lib.selection.size ? (label || "") : "未选择目录") + "</b> · 0 个文件";
+    el.groups.innerHTML = "";
+    el.empty.style.display = "grid";
+    el.drop.style.display = "";
+    el.dropTitle.textContent = lib.folders.length ? "选中的目录里没有图片或视频" : "还没有添加目录";
+    el.dropDesc.innerHTML = lib.folders.length
+      ? "在左侧勾选其他目录，或换一个目录试试。"
+      : "点击左侧「添加目录」，把要浏览的文件夹加进来。";
+    return;
+  }
+
+  el.meta.innerHTML = "<b>" + escapeHtml(label || "") + "</b> · " + list.length + " 个文件";
+  [el.search, el.filter, el.sort, el.btnRescan].forEach(x=>x.disabled = false);
+  el.empty.style.display = "none";
+  render();
+  if (keepScroll) setTimeout(()=>{ el.content.scrollTop = prevScroll; }, 140);
+}
+
+async function loadSelected(keepScroll){
+  const paths = lib.folders.filter(p => lib.selection.has(p));
+  if (!paths.length){ setItems([], "", keepScroll); return; }
+
+  const missing = paths.filter(p => !lib.scans.has(p));
+  if (missing.length){
+    showLoading("正在扫描 " + missing.length + " 个目录…");
+    try {
+      const res = await HOST.scanMany(missing);
+      (res || []).forEach(r => lib.scans.set(r.root, r));
+    } finally {
+      hideLoading();
+    }
+  }
+
+  const all = [];
+  for (const p of paths){
+    const s = lib.scans.get(p);
+    if (s) all.push.apply(all, s.items);
+  }
+  const label = paths.length === 1 ? basename(paths[0]) : paths.length + " 个目录";
+  el.empty.style.display = "none";
+  setItems(all, label, keepScroll);
+  renderSidebar();
+}
+
+function renderSidebar(){
+  const box = el.folderList;
+  box.innerHTML = "";
+  lib.folders.forEach(p => {
+    const on = lib.selection.has(p);
+    const row = document.createElement("div");
+    row.className = "fitem" + (on ? " active" : "");
+    row.title = p;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = on;
+    cb.addEventListener("click", e => e.stopPropagation());
+    cb.addEventListener("change", () => toggleSelect(p, cb.checked));
+
+    const main = document.createElement("div");
+    main.className = "fmain";
+    const nm = document.createElement("div");
+    nm.className = "fname";
+    nm.textContent = basename(p);
+    const meta = document.createElement("div");
+    meta.className = "fpath";
+    const s = lib.scans.get(p);
+    meta.textContent = s ? s.items.length + " 个文件" : p;
+    main.appendChild(nm);
+    main.appendChild(meta);
+
+    const del = document.createElement("button");
+    del.className = "fdel";
+    del.textContent = "×";
+    del.title = "从列表移除（不删除磁盘文件）";
+    del.addEventListener("click", async e => {
+      e.stopPropagation();
+      const l = await HOST.lib.remove(p);
+      syncLib(l);
+      lib.scans.delete(p);
+      renderSidebar();
+      loadSelected(true);
+    });
+
+    row.addEventListener("click", () => toggleSelect(p, !lib.selection.has(p)));
+    row.appendChild(cb);
+    row.appendChild(main);
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+
+  el.sideCount.textContent = lib.folders.length ? lib.selection.size + "/" + lib.folders.length : "0";
+  el.chkAll.checked = lib.folders.length > 0 && lib.selection.size === lib.folders.length;
+  el.chkAll.indeterminate = lib.selection.size > 0 && lib.selection.size < lib.folders.length;
+  el.chkAll.disabled = lib.folders.length === 0;
+}
+
+function toggleSelect(path, on){
+  if (on) lib.selection.add(path); else lib.selection.delete(path);
+  persistSelection();
+  renderSidebar();
+  loadSelected(true);
+}
+
+async function pickFolder(){
+  if (DESKTOP && HOST.lib){
+    const p = await HOST.pickFolder();
+    if (!p) return;
+    const l = await HOST.lib.add(p);
+    syncLib(l);
+    lib.scans.delete(p);
+    await loadSelected(false);
+    renderSidebar();
+    return;
+  }
+  if (!window.showDirectoryPicker){
+    toast("当前浏览器不支持读取文件夹，请用 Chrome / Edge，或直接把文件夹拖进窗口");
+    return;
+  }
+  let handle;
+  try {
+    handle = await window.showDirectoryPicker({ mode: "read" });
+  } catch(e){
+    if (e && e.name !== "AbortError") toast("无法访问该文件夹：" + (e.message || e.name));
+    return;
+  }
+  showLoading("正在扫描文件…");
+  try {
+    const out = [];
+    await walkHandle(handle, "", out);
+    setItems(out, handle.name, false);
+  } catch(e){
+    toast("扫描失败：" + (e.message || e));
+  } finally {
+    hideLoading();
+  }
+}
+
+async function rescan(keepScroll){
+  if (!DESKTOP || !HOST.lib){
+    toast("网页模式下无法自动重扫，请重新选择文件夹");
+    return;
+  }
+  lib.folders.forEach(p => { if (lib.selection.has(p)) lib.scans.delete(p); });
+  await loadSelected(keepScroll !== false);
+}
+
+/* 浏览器模式：递归读取目录句柄 */
+async function walkHandle(dirHandle, path, out){
+  for await (const entry of dirHandle.values()){
+    const p = path ? path + "/" + entry.name : entry.name;
+    if (entry.kind === "file"){
+      try {
+        const f = await entry.getFile();
+        const it = { file:f, name:f.name, path:p, size:f.size, mtime:f.lastModified, kind:kindOf(f.name), ext:extOf(f.name) };
+        if (it.kind !== "other") out.push(it);
+      } catch(e){}
+    } else if (entry.kind === "directory"){
+      if (entry.name === "node_modules" || entry.name === ".git") continue;
+      await walkHandle(entry, p, out);
+    }
+  }
+}
+
+/* 浏览器模式：拖拽 */
+function readEntry(entry, path, out){
+  return new Promise((resolve)=>{
+    if (entry.isFile){
+      entry.file((f)=>{
+        const it = { file:f, name:f.name, path:path ? path + "/" + f.name : f.name, size:f.size, mtime:f.lastModified, kind:kindOf(f.name), ext:extOf(f.name) };
+        if (it.kind !== "other") out.push(it);
+        resolve();
+      }, ()=>resolve());
+    } else if (entry.isDirectory){
+      const reader = entry.createReader();
+      const all = [];
+      const readBatch = ()=>{
+        reader.readEntries((batch)=>{
+          if (!batch.length){
+            Promise.all(all.map(e=>readEntry(e, path ? path + "/" + entry.name : entry.name, out))).then(resolve);
+            return;
+          }
+          all.push(...batch);
+          readBatch();
+        }, ()=>resolve());
+      };
+      readBatch();
+    } else resolve();
+  });
+}
+
+async function handleDrop(dt){
+  showLoading("正在读取拖入的文件…");
+  try {
+    const entries = [];
+    if (dt.items && dt.items.length && dt.items[0].webkitGetAsEntry){
+      for (const it of dt.items){
+        const e = it.webkitGetAsEntry && it.webkitGetAsEntry();
+        if (e) entries.push(e);
+      }
+    }
+    const out = [];
+    if (entries.length){
+      await Promise.all(entries.map(e=>readEntry(e, "", out)));
+      setItems(out, entries.length === 1 ? entries[0].name : "拖入的文件", false);
+    } else {
+      for (const f of dt.files){
+        const it = { file:f, name:f.name, path:f.webkitRelativePath || f.name, size:f.size, mtime:f.lastModified, kind:kindOf(f.name), ext:extOf(f.name) };
+        if (it.kind !== "other") out.push(it);
+      }
+      setItems(out, "拖入的文件", false);
+    }
+  } catch(e){
+    toast("读取失败：" + (e.message || e));
+  } finally {
+    hideLoading();
+  }
+}
+
+function showLoading(txt){
+  el.empty.style.display = "grid";
+  el.drop.style.display = "none";
+  el.loadTxt.textContent = txt;
+  el.loading.classList.add("on");
+}
+function hideLoading(){
+  el.loading.classList.remove("on");
+  if (state.items.length) el.empty.style.display = "none";
+  else el.drop.style.display = "";
+}
+
+/* ---------------- 渲染 ---------------- */
+function applyView(){
+  const q = el.search.value.trim().toLowerCase();
+  const f = el.filter.value;
+  const v = state.items.filter(it=>{
+    if (f !== "all" && it.kind !== f) return false;
+    if (q && it.name.toLowerCase().indexOf(q) === -1) return false;
+    return true;
+  });
+  const s = el.sort.value;
+  v.sort((a,b)=>{
+    if (s === "date-desc") return b.mtime - a.mtime;
+    if (s === "date-asc") return a.mtime - b.mtime;
+    if (s === "size") return b.size - a.size;
+    return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+  });
+  state.view = v;
+  return v;
+}
+
+let renderToken = 0;
+function render(){
+  const token = ++renderToken;
+  const v = applyView();
+  el.groups.innerHTML = "";
+  state.tiles.clear();
+
+  if (!v.length){
+    el.groups.innerHTML = '<div style="padding:80px 0;text-align:center;color:var(--dim)">没有匹配的文件</div>';
+    return;
+  }
+
+  const byTime = el.sort.value.startsWith("date");
+  const groups = [];
+  if (byTime){
+    let cur = null;
+    for (const it of v){
+      const k = monthKey(it.mtime);
+      if (!cur || cur.key !== k){ cur = { key:k, label:monthLabel(it.mtime), items:[] }; groups.push(cur); }
+      cur.items.push(it);
+    }
+  } else {
+    groups.push({ key:"all", label:"全部文件", items:v });
+  }
+
+  let gi = 0;
+  const step = ()=>{
+    if (token !== renderToken) return;
+    if (gi >= groups.length) return;
+    const g = groups[gi++];
+    const head = document.createElement("div");
+    head.className = "group-head";
+    head.innerHTML = escapeHtml(g.label) + " <span>" + g.items.length + "</span>";
+    const grid = document.createElement("div");
+    grid.className = "grid";
+    for (const it of g.items) grid.appendChild(makeTile(it));
+    el.groups.appendChild(head);
+    el.groups.appendChild(grid);
+    requestAnimationFrame(step);
+  };
+  step();
+}
+
+/* ---------------- 缩略图：磁盘缓存 + 懒加载 ---------------- */
+const thumbQ = [];
+let thumbActive = 0;
+const THUMB_PARALLEL = 3;
+const DIRECT_EXT = new Set(["gif", "svg", "avif", "jxl"]);   // 交给浏览器直接渲染更合适
+
+const thumbObs = new IntersectionObserver((entries)=>{
+  for (const e of entries){
+    if (!e.isIntersecting) continue;
+    thumbObs.unobserve(e.target);
+    loadThumb(e.target);
+  }
+}, { root: el.content, rootMargin: "600px 0px" });
+
+function makeTile(item){
+  const t = document.createElement("div");
+  t.className = "tile";
+
+  const img = document.createElement("img");
+  img.alt = item.name;
+  img.decoding = "async";
+  img.style.background = "#16161a";
+  img.onerror = ()=>{ showPlaceholder(t, item, "无法解码"); };
+  t.appendChild(img);
+
+  if (item.kind === "video"){
+    const play = document.createElement("div");
+    play.className = "play";
+    play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+    t.appendChild(play);
+    t.addEventListener("mouseenter", ()=>startPreview(t, item));
+    t.addEventListener("mouseleave", ()=>stopPreview());
+    if (item._dur) addBadge(t, fmtDur(item._dur));
+  }
+
+  t.addEventListener("click", ()=>openLightbox(item));
+  t._item = item;
+  t._img = img;
+  state.tiles.set(item, t);
+  thumbObs.observe(t);
+  return t;
+}
+
+function showPlaceholder(tile, item, msg){
+  const img = tile._img;
+  if (img) img.remove();
+  if (tile.querySelector(".ph")) return;
+  const ph = document.createElement("div");
+  ph.className = "ph";
+  ph.innerHTML = '<div class="ext">' + escapeHtml((item.ext || "").toUpperCase() || "?") +
+                 '</div><div>' + escapeHtml(msg || "无法解码") + '</div>';
+  tile.appendChild(ph);
+}
+
+function queueThumb(item, cb){
+  thumbQ.push({ item, cb });
+  pumpThumb();
+}
+function pumpThumb(){
+  while (thumbActive < THUMB_PARALLEL && thumbQ.length){
+    const job = thumbQ.shift();
+    thumbActive++;
+    genThumb(job.item)
+      .then(res => job.cb(res))
+      .catch(() => job.cb(null))
+      .finally(()=>{ thumbActive--; pumpThumb(); });
+  }
+}
+
+async function genThumb(item){
+  const cached = thumbStore.get(item.path);
+  if (cached) return cached;
+
+  if (HOST && HOST.thumb){
+    const r = await HOST.thumb(item.path, item.mtime, item.size, item.kind);
+    if (r){
+      const v = { url: HOST.mediaUrl(r.path), dur: r.dur || 0 };
+      thumbStore.set(item.path, v);
+      return v;
+    }
+  }
+  return null;
+}
+
+function loadThumb(tile){
+  const item = tile._item;
+  const img = tile._img;
+  if (!img || !img.isConnected) return;
+
+  const cached = thumbStore.get(item.path);
+  if (cached){
+    img.src = cached.url;
+    if (cached.dur && !item._dur){
+      item._dur = cached.dur;
+      addBadge(tile, fmtDur(cached.dur));
+    }
+    return;
+  }
+
+  if (DIRECT_EXT.has(item.ext)){ img.src = urlOf(item); return; }
+
+  queueThumb(item, (res)=>{
+    if (!img.isConnected) return;
+    if (res){
+      img.src = res.url;
+      if (res.dur && !item._dur){
+        item._dur = res.dur;
+        addBadge(tile, fmtDur(res.dur));
+      }
+      return;
+    }
+    if (item.kind === "video"){ videoFrameFallback(tile, item, img); return; }
+    showPlaceholder(tile, item, "无法解码");
+  });
+}
+
+/* 视频没有 Rust 侧解码能力，先由网页抽帧，再把结果交给 Rust 落盘 */
+function videoFrameFallback(tile, item, img){
+  genPoster(item).then(res=>{
+    if (!res){ showPlaceholder(tile, item, "预览不可用"); return; }
+    item._poster = res.poster;
+    item._dur = res.duration;
+    item._w = res.w;
+    item._h = res.h;
+    thumbStore.set(item.path, { url: res.poster, dur: res.duration });
+    if (img.isConnected) img.src = res.poster;
+    if (res.duration) addBadge(tile, fmtDur(res.duration));
+    if (HOST && HOST.saveThumb){
+      HOST.saveThumb(item.path, item.mtime, item.size, res.poster, res.duration).catch(()=>{});
+    }
+  });
+}
+
+function addBadge(tile, text){
+  if (tile.querySelector(".badge")) return;
+  const b = document.createElement("div");
+  b.className = "badge";
+  b.textContent = text;
+  tile.appendChild(b);
+}
+
+/* ---------------- 视频抽帧 ---------------- */
+const posterCanvas = document.createElement("canvas");
+const posterCtx = posterCanvas.getContext("2d");
+
+function genPoster(item){
+  return new Promise((resolve)=>{
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.preload = "auto";
+    /* Tauri 的 asset 协议与页面不同源，必须声明 CORS 否则画布被污染、无法导出封面 */
+    v.crossOrigin = "anonymous";
+    let settled = false;
+    const timer = setTimeout(()=>finish(null), 6000);
+
+    function finish(res){
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      v.removeAttribute("src");
+      try { v.load(); } catch(e){}
+      resolve(res);
+    }
+    v.onerror = ()=>finish(null);
+    v.onloadeddata = ()=>{
+      try {
+        const d = isFinite(v.duration) ? v.duration : 0;
+        v.currentTime = d > 0 ? Math.min(0.2, d * 0.1) : 0.01;
+      } catch(e){ finish(null); }
+    };
+    v.onseeked = draw;
+
+    function draw(){
+      if (settled) return;
+      try {
+        const w = v.videoWidth, h = v.videoHeight;
+        if (!w || !h){ finish(null); return; }
+        const scale = Math.min(1, 560 / Math.max(w, h));
+        posterCanvas.width = Math.max(1, Math.round(w * scale));
+        posterCanvas.height = Math.max(1, Math.round(h * scale));
+        posterCtx.drawImage(v, 0, 0, posterCanvas.width, posterCanvas.height);
+        const poster = posterCanvas.toDataURL("image/jpeg", 0.72);
+        finish({ poster, duration: isFinite(v.duration) ? v.duration : 0, w, h });
+      } catch(e){ finish(null); }
+    }
+    setTimeout(draw, 400);
+    v.src = urlOf(item);
+  });
+}
+
+/* ---------------- 悬停预览 ---------------- */
+const HOVER_DELAY = 180;
+let hoverTimer = null;
+
+function startPreview(tile, item){
+  clearTimeout(hoverTimer);
+  hoverTimer = setTimeout(()=>{
+    if (state.previewing) stopPreview();
+    let box = tile.querySelector(".prev");
+    if (!box){
+      box = document.createElement("div");
+      box.className = "prev";
+      const v = document.createElement("video");
+      v.muted = true; v.loop = true; v.playsInline = true; v.preload = "auto";
+      v.style.cssText = "width:100%;height:100%;object-fit:cover";
+      v.src = urlOf(item);
+      box.appendChild(v);
+      tile.appendChild(box);
+      const p = v.play();
+      if (p && p.catch) p.catch(()=>{});
+      requestAnimationFrame(()=>box.classList.add("on"));
+      state.previewing = { tile, box, v };
+    } else {
+      box.classList.add("on");
+      const v = box.querySelector("video");
+      const p = v.play();
+      if (p && p.catch) p.catch(()=>{});
+      state.previewing = { tile, box, v };
+    }
+  }, HOVER_DELAY);
+}
+
+function stopPreview(){
+  clearTimeout(hoverTimer);
+  const p = state.previewing;
+  if (!p) return;
+  state.previewing = null;
+  p.box.classList.remove("on");
+  try { p.v.pause(); } catch(e){}
+  setTimeout(()=>{
+    if (state.previewing && state.previewing.v === p.v) return;
+    p.v.removeAttribute("src");
+    try { p.v.load(); } catch(e){}
+    p.box.remove();
+  }, 260);
+}
+
+/* ---------------- 灯箱 ---------------- */
+function openLightbox(item){
+  const idx = state.view.indexOf(item);
+  if (idx < 0) return;
+  el.lb.classList.add("on");
+  showAt(idx);
+}
+
+function clearStage(){
+  el.lbStage.querySelectorAll("img,video").forEach(n=>{
+    if (n.tagName === "VIDEO"){
+      try { n.pause(); } catch(e){}
+      n.removeAttribute("src");
+      try { n.load(); } catch(e){}
+    }
+    n.remove();
+  });
+  el.lbStage.querySelectorAll(".lbmsg").forEach(n=>n.remove());
+}
+
+function showAt(idx){
+  const v = state.view;
+  if (idx < 0 || idx >= v.length) return;
+  state.lbIndex = idx;
+  const item = v[idx];
+  clearStage();
+
+  el.lbName.textContent = item.name;
+  const bits = [fmtSize(item.size), fmtDate(item.mtime)];
+  if (item._w && item._h) bits.push(item._w + "×" + item._h);
+  if (item.kind === "video" && item._dur) bits.push(fmtDur(item._dur));
+  el.lbInfo.textContent = bits.join("  ·  ");
+  el.lbRaw.textContent = item.kind === "video" ? "用播放器打开" : "原始文件";
+  el.lbReveal.style.display = DESKTOP ? "" : "none";
+
+  if (item.kind === "video"){
+    const vid = document.createElement("video");
+    vid.src = urlOf(item);
+    vid.controls = true;
+    vid.autoplay = true;
+    vid.playsInline = true;
+    el.lbStage.appendChild(vid);
+  } else {
+    const img = document.createElement("img");
+    img.src = urlOf(item);
+    img.alt = item.name;
+    img.onerror = ()=>{
+      img.remove();
+      const d = document.createElement("div");
+      d.className = "lbmsg";
+      d.style.cssText = "color:#8b8b95;font-size:14px;text-align:center;line-height:2";
+      d.innerHTML = "浏览器无法解码这个格式（" + escapeHtml(item.ext.toUpperCase()) + "）<br>点右上角“原始文件”用系统程序打开";
+      el.lbStage.appendChild(d);
+    };
+    el.lbStage.appendChild(img);
+  }
+  el.lbPrev.disabled = idx === 0;
+  el.lbNext.disabled = idx === v.length - 1;
+}
+
+function closeLightbox(){
+  el.lb.classList.remove("on");
+  clearStage();
+  state.lbIndex = -1;
+}
+
+function seekVideo(delta){
+  const v = el.lbStage.querySelector("video");
+  if (!v) return;
+  const dur = isFinite(v.duration) ? v.duration : 0;
+  let next = v.currentTime + delta;
+  if (next < 0) next = 0;
+  if (dur && next > dur - 0.05) next = Math.max(0, dur - 0.05);
+  try { v.currentTime = next; } catch(e){}
+}
+
+/* ---------------- 事件 ---------------- */
+el.btnPick.addEventListener("click", pickFolder);
+el.btnPick2.addEventListener("click", pickFolder);
+el.btnFile.addEventListener("click", ()=>el.fileInput.click());
+el.btnRescan.addEventListener("click", ()=>rescan(true));
+
+el.fileInput.addEventListener("change", ()=>{
+  const files = Array.from(el.fileInput.files || []);
+  if (!files.length) return;
+  const out = [];
+  let root = "";
+  for (const f of files){
+    if (!root && f.webkitRelativePath) root = f.webkitRelativePath.split("/")[0];
+    const it = { file:f, name:f.name, path:f.webkitRelativePath || f.name, size:f.size, mtime:f.lastModified, kind:kindOf(f.name), ext:extOf(f.name) };
+    if (it.kind !== "other") out.push(it);
+  }
+  setItems(out, root || "已选文件", false);
+  el.fileInput.value = "";
+});
+
+el.search.addEventListener("input", ()=>{ clearTimeout(el.search._t); el.search._t = setTimeout(render, 180); });
+el.filter.addEventListener("change", render);
+el.sort.addEventListener("change", render);
+el.zoom.addEventListener("input", ()=>{
+  document.documentElement.style.setProperty("--tile", el.zoom.value + "px");
+});
+
+el.lbClose.addEventListener("click", closeLightbox);
+el.lbPrev.addEventListener("click", ()=>{ if (state.lbIndex > 0) showAt(state.lbIndex - 1); });
+el.lbNext.addEventListener("click", ()=>{ if (state.lbIndex < state.view.length - 1) showAt(state.lbIndex + 1); });
+
+el.lbRaw.addEventListener("click", async ()=>{
+  const item = state.view[state.lbIndex];
+  if (!item) return;
+  if (DESKTOP){
+    const err = await HOST.openPath(item.path);
+    if (err) toast("无法打开：" + err);
+  } else {
+    const a = document.createElement("a");
+    a.href = urlOf(item);
+    a.download = item.name;
+    a.click();
+  }
+});
+
+el.lbReveal.addEventListener("click", ()=>{
+  const item = state.view[state.lbIndex];
+  if (item && DESKTOP) HOST.reveal(item.path);
+});
+
+el.lbStage.addEventListener("click", (e)=>{
+  if (e.target === el.lbStage) closeLightbox();
+});
+
+document.addEventListener("keydown", (e)=>{
+  if (el.lb.classList.contains("on")){
+    const k = e.key;
+    // 捕获阶段就拦下，否则焦点在 <video> 上时控件自身也会响应空格，导致播放后立刻暂停
+    if (k === "Escape" || k === " " || k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown"){
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (k === "Escape") closeLightbox();
+    else if (k === "ArrowUp" && state.lbIndex > 0) showAt(state.lbIndex - 1);
+    else if (k === "ArrowDown" && state.lbIndex < state.view.length - 1) showAt(state.lbIndex + 1);
+    else if (k === "ArrowLeft") seekVideo(-5);
+    else if (k === "ArrowRight") seekVideo(5);
+    else if (k === " "){
+      const v = el.lbStage.querySelector("video");
+      if (v){
+        if (v.paused){
+          const p = v.play();
+          if (p && p.catch) p.catch(()=>{});
+        } else {
+          v.pause();
+        }
+      }
+    }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o"){
+    e.preventDefault();
+    pickFolder();
+  }
+  if (e.key === "F5"){ e.preventDefault(); rescan(true); }
+}, true);
+
+/* 拖拽（网页模式） */
+let dragDepth = 0;
+window.addEventListener("dragenter", (e)=>{ e.preventDefault(); dragDepth++; if (!state.items.length) el.drop.classList.add("hot"); });
+window.addEventListener("dragover", (e)=>{ e.preventDefault(); });
+window.addEventListener("dragleave", (e)=>{ e.preventDefault(); dragDepth--; if (dragDepth <= 0){ dragDepth = 0; el.drop.classList.remove("hot"); } });
+window.addEventListener("drop", (e)=>{
+  e.preventDefault();
+  dragDepth = 0;
+  el.drop.classList.remove("hot");
+  if (DESKTOP) return;
+  if (e.dataTransfer) handleDrop(e.dataTransfer);
+});
+
+/* ---------------- 启动 ---------------- */
+if (DESKTOP){
+  el.dropTitle.textContent = "还没有添加目录";
+  el.dropDesc.innerHTML = "直接读取本地图片与视频，原文件不会被移动、复制或修改。<br>支持 JPG / PNG / GIF / WebP / AVIF / SVG / BMP / HEIC / RAW / PSD 等图片，<br>以及 MP4 / MOV / WebM / MKV 等视频。";
+  el.dropHint.innerHTML = "按 <code>Ctrl+O</code> 添加目录，<code>F5</code> 重新扫描。<br>左侧勾选多个目录，可以一起浏览。";
+  el.btnFile.style.display = "none";
+  el.btnPick2.textContent = "添加目录";
+  el.btnPick.textContent = "添加目录";
+
+  el.chkAll.addEventListener("change", ()=>{
+    lib.selection = el.chkAll.checked ? new Set(lib.folders) : new Set();
+    persistSelection();
+    renderSidebar();
+    loadSelected(true);
+  });
+
+  el.btnAddFolder.addEventListener("click", pickFolder);
+  el.sidebarToggle.addEventListener("click", ()=>{
+    el.sidebar.classList.toggle("hidden");
+  });
+
+  HOST.onMenu((action, delta)=>{
+    if (action === "pick") pickFolder();
+    else if (action === "rescan") rescan(true);
+    else if (action === "zoom"){
+      const next = Math.min(320, Math.max(90, Number(el.zoom.value) + delta));
+      el.zoom.value = next;
+      document.documentElement.style.setProperty("--tile", next + "px");
+    }
+  });
+
+  (async ()=>{
+    try {
+      const l = await HOST.lib.get();
+      syncLib(l);
+      renderSidebar();
+      if (lib.selection.size){
+        showLoading("正在恢复上次的目录…");
+        await loadSelected(false);
+        hideLoading();
+      } else {
+        setItems([], "", false);
+      }
+    } catch(e){
+      setItems([], "", false);
+    }
+  })();
+} else {
+  el.sidebar.style.display = "none";
+  el.btnPick.textContent = window.showDirectoryPicker ? "选择文件夹" : "不支持，请拖入";
+}
+
+})();
+</script>
+</body>
+</html>
