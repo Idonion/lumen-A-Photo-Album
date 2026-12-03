@@ -141,11 +141,33 @@ select{font:inherit;color:var(--text);background:var(--panel);border:1px solid v
   height:54px;display:flex;align-items:center;gap:12px;padding:0 18px;
   border-bottom:1px solid rgba(255,255,255,.07);flex-shrink:0;
 }
-#lbName{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38%}
-#lbInfo{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
-#lbStage{flex:1;display:grid;place-items:center;position:relative;min-height:0;padding:18px}
-#lbStage img,#lbStage video{max-width:100%;max-height:100%;border-radius:6px;display:block;object-fit:contain;outline:none}
-#lbStage img{box-shadow:0 20px 60px rgba(0,0,0,.6)}
+#lbName{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38%;min-width:0}
+#lbInfo{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-variant-numeric:tabular-nums}
+/* 视口用绝对定位 + 显式 px 尺寸：grid/flex 里 max-height:100% 对竖图会失效，
+   图片按原始像素撑开，下半部分直接被裁掉 */
+#lbStage{flex:1;position:relative;min-height:0;overflow:hidden}
+#lbView{position:absolute;inset:0;overflow:hidden;touch-action:none}
+#lbView.pannable{cursor:grab}
+#lbView.pannable.grabbing{cursor:grabbing}
+#lbView img.lbmedia,#lbView video.lbmedia{
+  position:absolute;left:0;top:0;max-width:none;max-height:none;
+  border-radius:6px;display:block;outline:none;object-fit:contain;
+  user-select:none;-webkit-user-drag:none;-webkit-user-select:none;
+}
+#lbView img.lbmedia{box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.lbmsg{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  color:var(--muted);font-size:14px;text-align:center;line-height:2;padding:24px;max-width:80%;
+}
+#lbZoom{display:flex;align-items:center;gap:2px;background:#141418;border:1px solid var(--line2);border-radius:8px;padding:2px;flex:0 0 auto}
+#lbZoom .zbtn{
+  height:26px;min-width:26px;padding:0 7px;border-radius:6px;color:var(--muted);
+  font-size:14px;line-height:1;display:grid;place-items:center;
+  transition:background .12s,color .12s;
+}
+#lbZoom .zbtn:hover{background:#26262e;color:var(--text)}
+#lbZoom .zbtn.txt{display:block;font-size:12px;line-height:26px;padding:0 9px;white-space:nowrap}
+#lbZoomVal{min-width:48px;text-align:center;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .nav{
   position:absolute;top:50%;transform:translateY(-50%);z-index:5;
   width:46px;height:46px;border-radius:50%;display:grid;place-items:center;
@@ -239,11 +261,19 @@ select{font:inherit;color:var(--text);background:var(--panel);border:1px solid v
     <div id="lbName"></div>
     <div id="lbInfo"></div>
     <div class="spacer"></div>
+    <div id="lbZoom">
+      <button class="zbtn" id="lbZoomOut" title="缩小（-）">−</button>
+      <span id="lbZoomVal">—</span>
+      <button class="zbtn" id="lbZoomIn" title="放大（+）">+</button>
+      <button class="zbtn txt" id="lbZoomFit" title="完整显示整张图">适应</button>
+      <button class="zbtn txt" id="lbZoomOne" title="按原始像素显示（100%）">1:1</button>
+    </div>
     <button class="btn" id="lbReveal" style="display:none">在文件夹中显示</button>
     <button class="btn" id="lbRaw">原始文件</button>
     <button class="btn" id="lbClose">关闭</button>
   </div>
   <div id="lbStage">
+    <div id="lbView"></div>
     <button class="nav l" id="lbPrev"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <button class="nav r" id="lbNext"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>
@@ -301,8 +331,10 @@ const el = {
   btnPick:$("#btnPick"), btnPick2:$("#btnPick2"), btnFile:$("#btnFile"),
   btnRescan:$("#btnRescan"), fileInput:$("#fileInput"), drop:$("#drop"),
   dropTitle:$("#dropTitle"), dropDesc:$("#dropDesc"), dropHint:$("#dropHint"),
-  lb:$("#lb"), lbName:$("#lbName"), lbInfo:$("#lbInfo"), lbStage:$("#lbStage"),
+  lb:$("#lb"), lbName:$("#lbName"), lbInfo:$("#lbInfo"), lbStage:$("#lbStage"), lbView:$("#lbView"),
   lbClose:$("#lbClose"), lbPrev:$("#lbPrev"), lbNext:$("#lbNext"), lbRaw:$("#lbRaw"), lbReveal:$("#lbReveal"),
+  lbZoomIn:$("#lbZoomIn"), lbZoomOut:$("#lbZoomOut"), lbZoomVal:$("#lbZoomVal"),
+  lbZoomFit:$("#lbZoomFit"), lbZoomOne:$("#lbZoomOne"),
   sidebar:$("#sidebar"), folderList:$("#folderList"), chkAll:$("#chkAll"), sideCount:$("#sideCount"),
   btnAddFolder:$("#btnAddFolder"), sidebarToggle:$("#sidebarToggle")
 };
@@ -1080,24 +1112,158 @@ function stopPreview(){
   }, 260);
 }
 
-/* ---------------- 灯箱 ---------------- */
+/* ---------------- 灯箱 ----------------
+   布局模型：媒体元素固定 position:absolute，宽高/位置全部由 JS 以 px 写入。
+   不再依赖 max-height:100%（在 grid/flex 里对竖图会退化成 none，图按原始像素
+   撑开、下半部分被裁掉，且没有任何滚动/平移手段）。
+
+   坐标约定：x/y 是媒体左上角相对 #lbView 左上角的偏移，s 是「自然像素 → 屏幕像素」
+   的绝对缩放比，所以百分比读数 = s*100，1:1 就是 s=1。 */
+const PAD = 18;                 // 默认视图四周留白
+
+const lbv = {
+  node: null, item: null, kind: "image",
+  nw: 0, nh: 0,                 // 自然尺寸
+  dflt: 1, fitAll: 1, minS: 0.02, maxS: 8, // 默认缩放 / 完整显示 / 上下限
+  s: 1, x: 0, y: 0,
+  drag: null, dragged: false
+};
+
+function viewSize(){
+  const r = el.lbView.getBoundingClientRect();
+  return { w: Math.max(80, r.width), h: Math.max(80, r.height) };
+}
+
+/* 图片默认「高度贴合」视口；视频默认等比 contain */
+function computeScale(){
+  const { w, h } = viewSize();
+  const availW = Math.max(40, w - PAD * 2);
+  const availH = Math.max(40, h - PAD * 2);
+  const fitAll = Math.min(availW / lbv.nw, availH / lbv.nh);
+  lbv.dflt = lbv.kind === "video" ? fitAll : availH / lbv.nh;
+  lbv.fitAll = fitAll;
+  /* 下限要能缩到比默认更小（横图看全貌），小图也要能回到 1:1 */
+  lbv.minS = Math.min(fitAll, lbv.dflt, 1) * 0.5;
+  lbv.maxS = Math.max(lbv.dflt * 3, 1);
+}
+
+function place(){
+  const n = lbv.node;
+  if (!n) return;
+  n.style.width = lbv.nw * lbv.s + "px";
+  n.style.height = lbv.nh * lbv.s + "px";
+  n.style.left = lbv.x + "px";
+  n.style.top = lbv.y + "px";
+}
+
+/* 内容小于视口时居中，大于视口时限制在边界内，不留空白 */
+function clampPos(){
+  const { w: cw, h: ch } = viewSize();
+  const W = lbv.nw * lbv.s, H = lbv.nh * lbv.s;
+  lbv.x = W <= cw ? (cw - W) / 2 : Math.min(0, Math.max(cw - W, lbv.x));
+  lbv.y = H <= ch ? (ch - H) / 2 : Math.min(0, Math.max(ch - H, lbv.y));
+}
+
+function updateZoomLabel(){
+  el.lbZoomVal.textContent = lbv.node ? Math.round(lbv.s * 100) + "%" : "—";
+}
+
+function updatePannable(){
+  const { w: cw, h: ch } = viewSize();
+  const on = !!lbv.node && (lbv.nw * lbv.s > cw + 0.5 || lbv.nh * lbv.s > ch + 0.5);
+  el.lbView.classList.toggle("pannable", on);
+}
+
+function resetView(){
+  if (!lbv.node) return;
+  const { w: cw, h: ch } = viewSize();
+  lbv.s = lbv.dflt;
+  lbv.x = (cw - lbv.nw * lbv.s) / 2;
+  lbv.y = (ch - lbv.nh * lbv.s) / 2;
+  clampPos();
+  place();
+  updateZoomLabel();
+  updatePannable();
+}
+
+/* 以视口坐标 (px,py) 为锚点缩放：该点下方的像素在缩放前后位置不变 */
+function setScaleAt(next, px, py){
+  if (!lbv.node) return;
+  const { w: cw, h: ch } = viewSize();
+  if (px == null || py == null){ px = cw / 2; py = ch / 2; }
+  next = Math.min(lbv.maxS, Math.max(lbv.minS, next));
+  if (!isFinite(next) || next <= 0 || Math.abs(next - lbv.s) < 1e-6) return;
+  const k = next / lbv.s;
+  lbv.x = px - (px - lbv.x) * k;
+  lbv.y = py - (py - lbv.y) * k;
+  lbv.s = next;
+  clampPos();
+  place();
+  updateZoomLabel();
+  updatePannable();
+}
+
+function showStageMsg(html){
+  const d = document.createElement("div");
+  d.className = "lbmsg";
+  d.innerHTML = html;
+  el.lbView.appendChild(d);
+}
+
+function mountMedia(node, item, kind){
+  lbv.node = node; lbv.item = item; lbv.kind = kind;
+  node.classList.add("lbmedia");
+  /* 尺寸算好之前先不显示，避免在 (0,0) 用原始尺寸闪一下 */
+  node.style.visibility = "hidden";
+
+  const onReady = ()=>{
+    if (lbv.node !== node) return;
+    let nw = 0, nh = 0;
+    if (kind === "video"){ nw = node.videoWidth; nh = node.videoHeight; }
+    else { nw = node.naturalWidth; nh = node.naturalHeight; }
+    if (!nw || !nh){ nw = item._w || 1600; nh = item._h || 1000; }
+    lbv.nw = nw; lbv.nh = nh;
+    computeScale();
+    resetView();
+    node.style.visibility = "";
+  };
+
+  if (kind === "image"){
+    if (node.complete && node.naturalWidth) onReady();
+    else node.addEventListener("load", onReady, { once: true });
+  } else {
+    if (node.readyState >= 1 && node.videoWidth) onReady();
+    else node.addEventListener("loadedmetadata", onReady, { once: true });
+    node.addEventListener("error", ()=>{
+      if (lbv.node !== node) return;
+      clearStage();
+      showStageMsg("这个视频无法播放（" + escapeHtml((item.ext || "").toUpperCase()) + "）<br>点右上角“用播放器打开”");
+    }, { once: true });
+  }
+}
+
+let lbHinted = false;
 function openLightbox(item){
   const idx = state.view.indexOf(item);
   if (idx < 0) return;
   el.lb.classList.add("on");
   showAt(idx);
+  if (!lbHinted){
+    lbHinted = true;
+    setTimeout(()=>toast("滚轮缩放 · 按住拖拽移动 · 双击切换视图", 3200), 300);
+  }
 }
 
 function clearStage(){
-  el.lbStage.querySelectorAll("img,video").forEach(n=>{
-    if (n.tagName === "VIDEO"){
-      try { n.pause(); } catch(e){}
-      n.removeAttribute("src");
-      try { n.load(); } catch(e){}
-    }
-    n.remove();
+  lbv.node = null; lbv.item = null; lbv.drag = null; lbv.dragged = false;
+  el.lbView.classList.remove("pannable", "grabbing");
+  el.lbView.querySelectorAll("video").forEach(n=>{
+    try { n.pause(); } catch(e){}
+    n.removeAttribute("src");
+    try { n.load(); } catch(e){}
   });
-  el.lbStage.querySelectorAll(".lbmsg").forEach(n=>n.remove());
+  el.lbView.innerHTML = "";
+  updateZoomLabel();
 }
 
 function showAt(idx){
@@ -1121,20 +1287,23 @@ function showAt(idx){
     vid.controls = true;
     vid.autoplay = true;
     vid.playsInline = true;
-    el.lbStage.appendChild(vid);
+    el.lbView.appendChild(vid);
+    mountMedia(vid, item, "video");
   } else {
     const img = document.createElement("img");
-    img.src = urlOf(item);
     img.alt = item.name;
+    img.draggable = false;
     img.onerror = ()=>{
+      if (lbv.node !== img) return;
       img.remove();
-      const d = document.createElement("div");
-      d.className = "lbmsg";
-      d.style.cssText = "color:#8b8b95;font-size:14px;text-align:center;line-height:2";
-      d.innerHTML = "浏览器无法解码这个格式（" + escapeHtml(item.ext.toUpperCase()) + "）<br>点右上角“原始文件”用系统程序打开";
-      el.lbStage.appendChild(d);
+      lbv.node = null;
+      el.lbView.classList.remove("pannable");
+      updateZoomLabel();
+      showStageMsg("浏览器无法解码这个格式（" + escapeHtml((item.ext || "").toUpperCase()) + "）<br>点右上角“原始文件”用系统程序打开");
     };
-    el.lbStage.appendChild(img);
+    img.src = urlOf(item);
+    el.lbView.appendChild(img);
+    mountMedia(img, item, "image");
   }
   el.lbPrev.disabled = idx === 0;
   el.lbNext.disabled = idx === v.length - 1;
@@ -1187,6 +1356,89 @@ el.lbClose.addEventListener("click", closeLightbox);
 el.lbPrev.addEventListener("click", ()=>{ if (state.lbIndex > 0) showAt(state.lbIndex - 1); });
 el.lbNext.addEventListener("click", ()=>{ if (state.lbIndex < state.view.length - 1) showAt(state.lbIndex + 1); });
 
+el.lbZoomIn.addEventListener("click", ()=>setScaleAt(lbv.s * 1.25));
+el.lbZoomOut.addEventListener("click", ()=>setScaleAt(lbv.s / 1.25));
+el.lbZoomFit.addEventListener("click", ()=>{ if (lbv.node) setScaleAt(lbv.fitAll); });
+el.lbZoomOne.addEventListener("click", ()=>{ if (lbv.node) setScaleAt(1); });
+
+/* 滚轮缩放：以光标为中心 */
+el.lbView.addEventListener("wheel", (e)=>{
+  if (!lbv.node) return;
+  e.preventDefault();
+  const r = el.lbView.getBoundingClientRect();
+  const dy = e.deltaMode === 1 ? e.deltaY * 18 : (e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY);
+  setScaleAt(lbv.s * Math.exp(-dy * 0.0016), e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
+
+/* 拖拽平移：只在内容超出视口时接管，否则保留原生交互（点按播放视频等） */
+el.lbView.addEventListener("pointerdown", (e)=>{
+  if (!lbv.node || e.button !== 0) return;
+  const { w: cw, h: ch } = viewSize();
+  const W = lbv.nw * lbv.s, H = lbv.nh * lbv.s;
+  const overX = W > cw + 0.5, overY = H > ch + 0.5;
+  if (!overX && !overY) return;
+  if (lbv.kind === "video"){
+    /* 底部 46px 是原生控件条，不抢事件 */
+    const top = el.lbView.getBoundingClientRect().top + lbv.y;
+    if (e.clientY > top + H - 46) return;
+  }
+  lbv.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: lbv.x, oy: lbv.y, overX, overY };
+  lbv.dragged = false;
+  try { el.lbView.setPointerCapture(e.pointerId); } catch(err){}
+  e.preventDefault();
+});
+
+el.lbView.addEventListener("pointermove", (e)=>{
+  const d = lbv.drag;
+  if (!d || d.id !== e.pointerId) return;
+  const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
+  if (!lbv.dragged && Math.abs(dx) + Math.abs(dy) > 3){
+    lbv.dragged = true;
+    el.lbView.classList.add("grabbing");
+  }
+  if (!lbv.dragged) return;
+  if (d.overX) lbv.x = d.ox + dx;
+  if (d.overY) lbv.y = d.oy + dy;
+  clampPos();
+  place();
+});
+
+function endDrag(e){
+  const d = lbv.drag;
+  if (!d) return;
+  if (e && e.pointerId != null && d.id !== e.pointerId) return;
+  lbv.drag = null;
+  el.lbView.classList.remove("grabbing");
+  if (e && el.lbView.hasPointerCapture && el.lbView.hasPointerCapture(e.pointerId)){
+    try { el.lbView.releasePointerCapture(e.pointerId); } catch(err){}
+  }
+  updatePannable();
+}
+el.lbView.addEventListener("pointerup", endDrag);
+el.lbView.addEventListener("pointercancel", endDrag);
+
+/* 双击：默认视图 ↔ 2.5 倍 */
+el.lbView.addEventListener("dblclick", (e)=>{
+  if (!lbv.node) return;
+  e.preventDefault();
+  const r = el.lbView.getBoundingClientRect();
+  const to = lbv.s > lbv.dflt * 1.02 ? lbv.dflt : lbv.dflt * 2.5;
+  setScaleAt(to, e.clientX - r.left, e.clientY - r.top);
+});
+
+/* 窗口尺寸变化：默认视图跟随重算，否则只做边界修正 */
+window.addEventListener("resize", ()=>{
+  if (!lbv.node || !lbv.nw) return;
+  const atDefault = Math.abs(lbv.s - lbv.dflt) < 1e-4;
+  computeScale();
+  if (atDefault){ resetView(); return; }
+  lbv.s = Math.min(lbv.maxS, Math.max(lbv.minS, lbv.s));
+  clampPos();
+  place();
+  updateZoomLabel();
+  updatePannable();
+});
+
 el.lbRaw.addEventListener("click", async ()=>{
   const item = state.view[state.lbIndex];
   if (!item) return;
@@ -1206,15 +1458,18 @@ el.lbReveal.addEventListener("click", ()=>{
   if (item && DESKTOP) HOST.reveal(item.path);
 });
 
-el.lbStage.addEventListener("click", (e)=>{
-  if (e.target === el.lbStage) closeLightbox();
+/* 点空白处关闭；刚拖拽完的那一次点击不算 */
+el.lbView.addEventListener("click", (e)=>{
+  if (lbv.dragged){ lbv.dragged = false; return; }
+  if (e.target === el.lbView) closeLightbox();
 });
 
 document.addEventListener("keydown", (e)=>{
   if (el.lb.classList.contains("on")){
     const k = e.key;
     // 捕获阶段就拦下，否则焦点在 <video> 上时控件自身也会响应空格，导致播放后立刻暂停
-    if (k === "Escape" || k === " " || k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown"){
+    if (k === "Escape" || k === " " || k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown"
+        || k === "+" || k === "=" || k === "-" || k === "_" || k === "0"){
       e.preventDefault();
       e.stopPropagation();
     }
@@ -1223,6 +1478,9 @@ document.addEventListener("keydown", (e)=>{
     else if (k === "ArrowDown" && state.lbIndex < state.view.length - 1) showAt(state.lbIndex + 1);
     else if (k === "ArrowLeft") seekVideo(-5);
     else if (k === "ArrowRight") seekVideo(5);
+    else if (k === "+" || k === "=") setScaleAt(lbv.s * 1.25);
+    else if (k === "-" || k === "_") setScaleAt(lbv.s / 1.25);
+    else if (k === "0") resetView();
     else if (k === " "){
       const v = el.lbStage.querySelector("video");
       if (v){
