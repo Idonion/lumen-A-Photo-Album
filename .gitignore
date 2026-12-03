@@ -1,0 +1,44 @@
+# ---------- 依赖与构建产物 ----------
+# npm 依赖，用 npm install 重建
+node_modules/
+
+# Rust / Tauri 编译输出（含 debug、release、中间对象，体积可达数 GB）
+/src-tauri/target/
+
+# 前端打包输出（本项目用静态 ui/ 目录，无构建步骤，留作兼容）
+/dist/
+
+# ---------- Tauri 自动生成 ----------
+# 构建时由 tauri-build 生成，不应纳入版本控制
+/src-tauri/gen/schemas/
+
+# ---------- 调试符号 ----------
+*.pdb
+
+# ---------- 日志 ----------
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------- 系统文件 ----------
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+
+# ---------- 编辑器 ----------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# ---------- 本地环境变量 ----------
+.env
+.env.local
+*.local
+
+# ---------- Release 产物 ----------
+# 安装包与可执行文件通过 GitHub Releases 分发，不进仓库。
+# 若本地需要暂存构建结果，放在 target/ 下即可被上面规则忽略。
