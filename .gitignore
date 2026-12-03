@@ -44,4 +44,3 @@ Desktop.ini
 # 若本地需要暂存构建结果，放在 target/ 下即可被上面规则忽略。
 
 /.workbuddy/
-/target/
