@@ -393,16 +393,21 @@ fn prune_thumbs(app: &tauri::AppHandle) {
 
 /* ---------------- 命令 ---------------- */
 #[tauri::command]
-async fn pick_folder() -> Option<String> {
+async fn pick_folders() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("选择要浏览的文件夹")
-            .pick_folder()
-            .map(|p| p.to_string_lossy().to_string())
+            .set_title("选择要浏览的文件夹（可按住 Ctrl / Shift 多选）")
+            .pick_folders()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
     })
     .await
-    .ok()
-    .flatten()
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -411,23 +416,40 @@ fn get_library(app: tauri::AppHandle) -> Library {
     load_library(&app)
 }
 
+/// 把一批目录并入库：去重、默认勾选、放开 asset 白名单。
+/// 多选时只 load / save 一次，避免 N 次 IPC 与 N 次落盘。
+fn merge_folders(app: &tauri::AppHandle, lib: &mut Library, paths: &[String]) {
+    for raw in paths {
+        let p = trim_path(raw);
+        if Path::new(&p).is_dir() {
+            // 先放开 asset 白名单，再落盘。目录已存在但未授权时，缩略图会因
+            // asset 协议被拒而显示为空白。
+            allow_media_dir(app, Path::new(&p));
+            if !lib.folders.contains(&p) {
+                lib.folders.push(p.clone());
+            }
+            if !lib.selection.contains(&p) {
+                lib.selection.push(p.clone());
+            }
+        }
+        lib.last_folder = Some(p);
+    }
+}
+
 #[tauri::command]
 fn add_folder(app: tauri::AppHandle, path: String) -> Library {
     let _g = lib_guard();
-    let p = trim_path(&path);
     let mut lib = load_library(&app);
-    if Path::new(&p).is_dir() {
-        // 先放开 asset 白名单，再落盘。目录已存在但未授权时，缩略图会因
-        // asset 协议被拒而显示为空白。
-        allow_media_dir(&app, Path::new(&p));
-        if !lib.folders.contains(&p) {
-            lib.folders.push(p.clone());
-        }
-        if !lib.selection.contains(&p) {
-            lib.selection.push(p.clone());
-        }
-    }
-    lib.last_folder = Some(p);
+    merge_folders(&app, &mut lib, std::slice::from_ref(&path));
+    save_library(&app, &lib);
+    lib
+}
+
+#[tauri::command]
+fn add_folders(app: tauri::AppHandle, paths: Vec<String>) -> Library {
+    let _g = lib_guard();
+    let mut lib = load_library(&app);
+    merge_folders(&app, &mut lib, &paths);
     save_library(&app, &lib);
     lib
 }
@@ -569,9 +591,10 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            pick_folder,
+            pick_folders,
             get_library,
             add_folder,
+            add_folders,
             remove_folder,
             set_selection,
             scan_folders,

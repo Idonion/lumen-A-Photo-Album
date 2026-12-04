@@ -302,10 +302,11 @@ const HOST = TAURI ? (function(){
     lib: {
       get: () => invoke("get_library"),
       add: (p) => invoke("add_folder", { path: p }),
+      addMany: (paths) => invoke("add_folders", { paths: paths }),
       remove: (p) => invoke("remove_folder", { path: p }),
       select: (paths) => invoke("set_selection", { paths: paths })
     },
-    pickFolder: () => invoke("pick_folder"),
+    pickFolder: () => invoke("pick_folders"),
     scan: (p) => invoke("scan_folders", { paths: [p] }).then(r => (r && r[0]) || null),
     scanMany: (paths) => invoke("scan_folders", { paths: paths }),
     thumb: (path, mtime, size, kind) => invoke("thumb", { path, mtime, size, kind }),
@@ -578,10 +579,11 @@ function toggleSelect(path, on){
 
 async function pickFolder(){
   if (DESKTOP && HOST.lib){
-    const p = await HOST.pickFolder();
-    if (!p) return;
-    lib.scans.delete(p);
-    await queueLib(()=>HOST.lib.add(p));
+    const paths = await HOST.pickFolder();
+    if (!paths || !paths.length) return;
+    // 多选时一次性并入库：只走一次 IPC、一次落盘，再统一重扫
+    paths.forEach(p => lib.scans.delete(p));
+    await queueLib(()=>HOST.lib.addMany(paths));
     await loadSelected(false);
     renderSidebar();
     return;
