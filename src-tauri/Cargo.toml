@@ -1,9 +1,9 @@
 [package]
 name = "lumen"
-version = "1.1.2"
+version = "1.2.0"
 description = "Lumen - 本地图片视频相册"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.92"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

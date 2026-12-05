@@ -11,9 +11,11 @@
 **浏览**
 
 - 多目录管理：左侧目录库可添加任意多个文件夹，勾选任意组合合并浏览，选择状态持久化
+- 移动硬盘 / 网络共享暂时离线时保留目录路径配置并标记为“离线”，不会自动从目录库删除，也不会复制原文件
 - 递归扫描（最大 24 层），自动跳过隐藏目录、`node_modules`、`.git`、`target`、`$RECYCLE.BIN`、`System Volume Information`
-- 网格视图，瓦片尺寸 90–320px 无级调节
+- 网格视图，瓦片尺寸 90–320px 无级调节；窗口化渲染，只创建视口附近的瓦片
 - 按修改时间分组（年-月），滚动时分组标题吸顶
+- 扫描进度实时显示，切换目录会取消上一次扫描的后台遍历
 - 排序：时间新→旧 / 旧→新 / 名称（中文数字感知）/ 文件大小
 - 文件名实时搜索（防抖 180ms）、仅图片 / 仅视频筛选
 
@@ -21,16 +23,23 @@
 
 - 图片由 Rust 侧解码，最长边 512px、JPEG 质量 82，落盘缓存
 - 缓存键 = `FNV-1a(路径 | 修改时间 | 大小)`，文件被替换后自动失效，不需手动清缓存
-- 启动时清理 30 天未访问的缓存文件
+- 缓存命中会刷新使用时间；定期清理 30 天未使用文件，磁盘总量上限 1 GiB
 - 读取 EXIF `Orientation` 并自动校正方向（手机竖拍不会躺倒）
-- 懒加载：`IntersectionObserver` 提前 600px 预取，最多 3 个任务并发
+- 懒加载：`IntersectionObserver` 提前 600px 预取，图片和视频抽帧共享最多 3 个并发任务
 - GIF / SVG / AVIF / JXL 交给浏览器直接渲染，避免二次转码掉帧或丢矢量
 
 **视频**
 
-- Rust 侧不具备视频解码能力，封面由网页 `<video>` 抽帧（取 10% 处、上限 560px），再回传 Rust 落盘
+- Rust 侧不具备视频解码能力，封面由网页 `<video>` 在多个时间点抽帧评分（上限 560px），再回传 Rust 落盘
 - 时长写入同名 `.json` sidecar，重启后角标不丢
 - 悬停 180ms 后静音自动播放预览，移出立即停止并释放 `src`
+
+**可靠性**
+
+- 状态文件和缩略图缓存先写同目录临时文件、`fsync` 后原子替换，避免崩溃留下半份数据
+- `state.json` 每次覆写前保留 `state.json.bak`；损坏文件会保留为 `state.corrupt-<时间>-<序号>.json`
+- 扫描返回结构化的成功目录、致命错误、部分读取警告和取消状态；离线目录与无权限错误可区分
+- 所有接收路径的自定义命令都在 Rust 侧校验授权根目录，目录添加只接受系统选择器的一次性授权
 
 **灯箱**
 
@@ -57,9 +66,9 @@
 
 ## 环境要求
 
-- **Windows**（`reveal` 用 `explorer /select,`，`open_path` 用 `cmd /C start`，目前仅实现了 Windows 分支）
+- **Windows**（`reveal` 与 `open_path` 均交给 `explorer`，目前仅实现了 Windows 分支）
 - Node.js 18+
-- Rust 1.77+（`rust-version` 已锁定）
+- Rust 1.92+（`rust-version` 已锁定）
 - WebView2 运行时（Win10 1803+ / Win11 一般已内置）
 
 ---
@@ -103,25 +112,29 @@ lumen-A-Photo-Album/
 | 内容 | 路径 |
 | --- | --- |
 | 目录库（文件夹列表 + 勾选状态） | `%APPDATA%\com.lumen.gallery\state.json` |
+| 状态文件上一版备份 | `%APPDATA%\com.lumen.gallery\state.json.bak` |
+| 损坏状态保留 | `%APPDATA%\com.lumen.gallery\state.corrupt-*.json` |
 | 缩略图缓存 | `%LOCALAPPDATA%\com.lumen.gallery\cache\thumbs\*.jpg` + 同名 `.json` |
 | 崩溃日志 | `%APPDATA%\com.lumen.gallery\panic.log` |
 
-托盘里没有「清空缓存」入口：直接删 `thumbs` 目录即可，下次浏览会按需重建。`state.json` 里的失效路径在加载时会被自动剔除。
+托盘里没有「清空缓存」入口：直接删 `thumbs` 目录即可，下次浏览会按需重建。离线或暂时不可访问的目录会继续保留在 `state.json`，不会在加载时被自动剔除。
 
 ---
 
 ## 后端命令
 
-前端通过 `invoke` 调用，共 10 个：
+前端通过 `invoke` 调用，共 13 个：
 
 | 命令 | 作用 |
 | --- | --- |
-| `pick_folder` | 弹出系统目录选择框（`spawn_blocking`，避免卡 UI） |
-| `get_library` / `add_folder` / `remove_folder` / `set_selection` | 目录库读写，全部立即落盘 |
-| `scan_folders` | 批量递归扫描，返回文件元信息，按 mtime 倒序 |
+| `pick_folders` | 弹出系统目录选择框（`spawn_blocking`，避免卡 UI）；返回路径同时写入一次性授权 |
+| `get_library` / `add_folder` / `add_folders` / `remove_folder` / `set_selection` | 目录库读写，全部立即原子落盘；添加接口只消费选择器授权 |
+| `folder_status` | 后台检查目录是否可访问，供侧边栏显示离线状态 |
+| `scan_folders` | 批量递归扫描，返回 `{ scans, errors, warnings, cancelled }`；通过 `lumen-scan-progress` 事件推送进度 |
+| `cancel_scan` | 给指定 `scanId` 设置取消标记，正在遍历的目录会在下一条文件系统记录处停止 |
 | `thumb` | 取图片缩略图，命中缓存直接返回，未命中则生成 |
-| `save_thumb` | 接收网页抽出的视频封面（base64 data URL）并落盘 |
-| `reveal` / `open_path` | 资源管理器中定位 / 用系统程序打开 |
+| `save_thumb` | 接收网页抽出的视频封面（base64 data URL）并原子落盘 |
+| `reveal` / `open_path` | 资源管理器中定位 / 用系统程序打开；只接受授权根目录内路径 |
 
 ---
 
@@ -130,8 +143,9 @@ lumen-A-Photo-Album/
 - **缩略图只能生成 `image` crate 已启用的格式**：JPEG、PNG、GIF、WebP、BMP、ICO、TIFF。`Cargo.toml` 里 `default-features = false` 且未开 `avif` / `tiff` 之外的解码器，所以 **HEIC / HEIF / RAW（CR2·NEF·ARW…）/ PSD / AI / JXL / SVG 会退化为扩展名占位块**，灯箱里同样无法预览，只能点「原始文件」交给系统程序。
 - **视频封面依赖 WebView2 的解码能力**。没有系统解码器（部分 MKV、MOV 变体）时显示「预览不可用」，但文件本身仍可打开。
 - **仅 Windows**。移植到 macOS / Linux 需要替换 `reveal` 与 `open_path` 的实现。
-- 单文件 HTML 换取的是零构建成本，代价是 `index.html` 已接近 1200 行；继续加功能前建议先拆模块。
-- 大目录（数万文件）首次扫描是同步阻塞在 `spawn_blocking` 里的，没有进度条，只有「正在扫描 N 个目录」。
+- 单文件 HTML 换取的是零构建成本，代价是 `index.html` 已接近 1900 行；继续加功能前建议先拆模块。
+- 大目录首次扫描仍会将完整元数据一次性通过 IPC 返回，没有分页；已有进度显示和取消，但数十万文件仍会带来明显内存占用。
+- Tauri 的 asset scope 不支持运行时撤销单条目录规则：移除目录后，自定义命令已立即拒绝该路径，但原生 asset 访问范围要到重启才完全收缩。
 
 ---
 

@@ -41,6 +41,8 @@ body{
 .fmain{min-width:0;flex:1}
 .fname{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
 .fpath{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.fitem.off .fname{color:var(--dim)}
+.fitem.off .fpath{color:#a56b6b}
 .fdel{opacity:0;width:20px;height:20px;border-radius:5px;color:var(--dim);font-size:15px;line-height:1;display:grid;place-items:center;flex:0 0 auto;transition:opacity .12s,background .12s}
 .fitem:hover .fdel{opacity:1}
 .fdel:hover{background:#2c2c36;color:var(--text)}
@@ -80,7 +82,7 @@ select{font:inherit;color:var(--text);background:var(--panel);border:1px solid v
 #zoomWrap{display:flex;align-items:center;gap:8px;color:var(--dim)}
 #zoom{width:90px;accent-color:var(--accent);cursor:pointer}
 
-#content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 14px 90px}
+#content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 14px 90px;scrollbar-gutter:stable}
 #content::-webkit-scrollbar{width:12px}
 #content::-webkit-scrollbar-thumb{background:#2c2c33;border-radius:8px;border:3px solid var(--bg)}
 #content::-webkit-scrollbar-thumb:hover{background:#3d3d46}
@@ -92,6 +94,9 @@ select{font:inherit;color:var(--text);background:var(--panel);border:1px solid v
 }
 .group-head span{font-size:12px;color:var(--dim);font-weight:400}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--tile),1fr));gap:var(--gap);margin-bottom:12px}
+/* 窗口化网格：分组仍走正常文档流以保留 sticky 标题，瓦片绝对定位在组内 */
+.grid.vgrid{display:block;position:relative;margin-bottom:12px}
+.vgrid .tile{position:absolute}
 
 .tile{
   position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;
@@ -307,11 +312,19 @@ const HOST = TAURI ? (function(){
       select: (paths) => invoke("set_selection", { paths: paths })
     },
     pickFolder: () => invoke("pick_folders"),
-    scan: (p) => invoke("scan_folders", { paths: [p] }).then(r => (r && r[0]) || null),
-    scanMany: (paths) => invoke("scan_folders", { paths: paths }),
+    folderStatus: () => invoke("folder_status"),
+    scan: (p, scanId) => invoke("scan_folders", { scanId, paths: [p] }).then(r => (r && r.scans && r.scans[0]) || null),
+    scanMany: (paths, scanId) => invoke("scan_folders", { scanId, paths: paths }),
+    cancelScan: (scanId) => invoke("cancel_scan", { scanId }).catch(()=>{}),
+    onScanProgress: (cb) => TAURI.event && TAURI.event.listen
+      ? TAURI.event.listen("lumen-scan-progress", e => cb(e.payload))
+      : Promise.reject(new Error("event API unavailable")),
     thumb: (path, mtime, size, kind) => invoke("thumb", { path, mtime, size, kind }),
     saveThumb: (path, mtime, size, dataUrl, duration) => invoke("save_thumb", { path, mtime, size, dataUrl, duration }),
-    reveal: (p) => { invoke("reveal", { path: p }).catch(()=>{}); },
+    reveal: async (p) => {
+      try { await invoke("reveal", { path: p }); return null; }
+      catch (e) { return String(e); }
+    },
     openPath: async (p) => {
       try { await invoke("open_path", { path: p }); return null; }
       catch (e) { return String(e); }
@@ -355,6 +368,10 @@ function toast(msg, ms){
   el.toast.classList.add("on");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(()=>el.toast.classList.remove("on"), ms || 2600);
+}
+function errorText(e){
+  if (typeof e === "string") return e;
+  return (e && e.message) ? String(e.message) : String(e);
 }
 function extOf(name){
   const i = name.lastIndexOf(".");
@@ -404,9 +421,8 @@ function normalize(raw){
     mtime: raw.mtime || Date.now(), kind: raw.kind || kindOf(raw.name),
     ext: raw.ext || extOf(raw.name),
     file: raw.file || null,
-    _url: null, _poster: null, _dur: 0, _w: 0, _h: 0, _posterTried: false
+    _url: null, _dur: 0, _w: 0, _h: 0
   };
-  if (raw._poster){ base._poster = raw._poster; base._dur = raw._dur; base._w = raw._w; base._h = raw._h; base._posterTried = true; }
   return base;
 }
 
@@ -414,13 +430,34 @@ function normalize(raw){
 function resetUrls(){
   state.urls.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(e){} });
   state.urls = [];
-  state.tiles.clear();
-  state.previewing = null;
 }
 
 /* ---------------- 目录库 ---------------- */
-const lib = { folders: [], selection: new Set(), scans: new Map() };
+const lib = { folders: [], selection: new Set(), scans: new Map(), offline: new Set() };
 const thumbStore = new Map();
+
+/* 内存缓存也必须带上文件版本，否则重扫后发现 mtime/size 变了仍会复用旧图 */
+const THUMB_MEM_MAX = 500;
+function thumbKey(item){
+  return [item.path, item.mtime, item.size, item.kind].join("|");
+}
+function getCachedThumb(item){
+  const key = thumbKey(item);
+  const value = thumbStore.get(key);
+  if (value === undefined) return undefined;
+  /* Map 的插入顺序即 LRU 顺序：命中后移到队尾 */
+  thumbStore.delete(key);
+  thumbStore.set(key, value);
+  return value;
+}
+function setCachedThumb(item, value){
+  const key = thumbKey(item);
+  thumbStore.delete(key);
+  thumbStore.set(key, value);
+  while (thumbStore.size > THUMB_MEM_MAX){
+    thumbStore.delete(thumbStore.keys().next().value);
+  }
+}
 
 function basename(p){
   const s = String(p).replace(/[\\/]+$/, "");
@@ -431,6 +468,30 @@ function syncLib(l){
   if (!l) return;
   lib.folders = (l.folders || []).slice();
   lib.selection = new Set(l.selection || []);
+  const keys = new Set(lib.folders);
+  for (const p of [...lib.offline]) if (!keys.has(p)) lib.offline.delete(p);
+  if (l.warning) toast("目录库：" + l.warning, 7000);
+}
+
+let folderStatusSeq = 0;
+async function refreshFolderStatus(){
+  if (!DESKTOP || !HOST || !HOST.folderStatus) return false;
+  const token = ++folderStatusSeq;
+  const snapshot = lib.folders.join("\n");
+  let statuses;
+  try {
+    statuses = await HOST.folderStatus();
+  } catch(e){
+    toast("无法检查目录状态：" + errorText(e), 5000);
+    return false;
+  }
+  if (token !== folderStatusSeq || snapshot !== lib.folders.join("\n")) return false;
+  const prev = lib.offline;
+  const next = new Set((statuses || []).filter(s => !s.available).map(s => s.path));
+  const changed = prev.size !== next.size || [...next].some(p => !prev.has(p));
+  lib.offline = next;
+  if (changed) renderSidebar();
+  return changed;
 }
 /* 目录库的所有写操作走同一条串行队列：
    - 磁盘上的执行顺序 = 用户点击顺序，不会出现 remove 与 add/select 互相覆盖；
@@ -446,7 +507,10 @@ function queueLib(fn){
   return run.then(l=>{
     if (l && token === libToken) syncLib(l);
     return l;
-  }).catch(()=>null);
+  }).catch(e=>{
+    if (token === libToken) toast("目录库保存失败：" + errorText(e), 6000);
+    return null;
+  });
 }
 
 function persistSelection(){
@@ -457,6 +521,7 @@ function persistSelection(){
 
 function setItems(rawList, label, keepScroll){
   const prevScroll = keepScroll ? el.content.scrollTop : 0;
+  hideLoading();
   resetUrls();
 
   const seen = new Set();
@@ -466,7 +531,7 @@ function setItems(rawList, label, keepScroll){
     if (seen.has(raw.path)) continue;
     seen.add(raw.path);
     const it = normalize(raw);
-    const c = thumbStore.get(raw.path);
+    const c = getCachedThumb(it);
     if (c && c.dur) it._dur = c.dur;
     list.push(it);
   }
@@ -474,45 +539,136 @@ function setItems(rawList, label, keepScroll){
   state.folderName = label || "";
 
   if (!list.length){
+    state.view = [];
+    resetThumbJobs();
+    clearMountedTiles();
+    virtual.groups = [];
+    el.groups.classList.remove("virtual");
+    const selectedOffline = lib.folders.filter(p => lib.selection.has(p) && lib.offline.has(p)).length;
     el.meta.innerHTML = "<b>" + escapeHtml(lib.selection.size ? (label || "") : "未选择目录") + "</b> · 0 个文件";
     el.groups.innerHTML = "";
     el.empty.style.display = "grid";
     el.drop.style.display = "";
-    el.dropTitle.textContent = lib.folders.length ? "选中的目录里没有图片或视频" : "还没有添加目录";
-    el.dropDesc.innerHTML = lib.folders.length
-      ? "在左侧勾选其他目录，或换一个目录试试。"
-      : "点击左侧「添加目录」，把要浏览的文件夹加进来。";
+    if (selectedOffline){
+      el.dropTitle.textContent = "选中的目录当前离线";
+      el.dropDesc.innerHTML = "目录配置已保留，不会从目录库移除。<br>连接移动硬盘或网络共享后，按 <code>F5</code> 重新扫描。";
+    } else {
+      el.dropTitle.textContent = lib.folders.length ? "选中的目录里没有图片或视频" : "还没有添加目录";
+      el.dropDesc.innerHTML = lib.folders.length
+        ? "在左侧勾选其他目录，或换一个目录试试。"
+        : "点击左侧「添加目录」，把要浏览的文件夹加进来。";
+    }
     return;
   }
 
-  el.meta.innerHTML = "<b>" + escapeHtml(label || "") + "</b> · " + list.length + " 个文件";
+  const selectedOffline = lib.folders.filter(p => lib.selection.has(p) && lib.offline.has(p)).length;
+  el.meta.innerHTML = "<b>" + escapeHtml(label || "") + "</b> · " + list.length + " 个文件" +
+    (selectedOffline ? " · " + selectedOffline + " 个目录离线" : "");
   [el.search, el.filter, el.sort, el.btnRescan].forEach(x=>x.disabled = false);
   el.empty.style.display = "none";
   render();
-  if (keepScroll) setTimeout(()=>{ el.content.scrollTop = prevScroll; }, 140);
+  if (keepScroll) setTimeout(()=>{
+    el.content.scrollTop = prevScroll;
+    scheduleVirtualUpdate();
+  }, 140);
+}
+
+let loadToken = 0;
+let activeScanId = null;
+let scanSeq = 0;
+
+function cancelActiveScan(){
+  const id = activeScanId;
+  activeScanId = null;
+  if (id && HOST && HOST.cancelScan) HOST.cancelScan(id);
+}
+
+function handleScanProgress(p){
+  if (!p || p.scanId !== activeScanId) return;
+  const at = p.folderCount > 1 ? (p.folderIndex + "/" + p.folderCount + " · ") : "";
+  const files = p.files ? ("已发现 " + p.files + " 个文件") : "正在读取文件…";
+  el.loadTxt.textContent = "正在扫描 " + at + p.folder + " · " + files;
+}
+
+function scanIssueText(issue){
+  return (issue.root ? basename(issue.root) + "：" : "") + (issue.message || "未知错误");
+}
+
+function applyScanBatch(batch){
+  const scans = (batch && batch.scans) || [];
+  const errors = (batch && batch.errors) || [];
+  const warnings = (batch && batch.warnings) || [];
+
+  for (const scan of scans){
+    lib.scans.set(scan.root, scan);
+    lib.offline.delete(scan.root);
+  }
+  for (const issue of errors){
+    lib.scans.delete(issue.root);
+    if (issue.code === "offline") lib.offline.add(issue.root);
+  }
+
+  const parts = [];
+  if (errors.length){
+    const first = errors[0];
+    const more = errors.length > 1 ? "（共 " + errors.length + " 个目录）" : "";
+    const offline = errors.every(e => e.code === "offline");
+    parts.push("扫描失败：" + scanIssueText(first) + more +
+      (offline ? "。目录配置已保留，恢复连接后按 F5 重试。" : ""));
+  }
+  if (warnings.length){
+    const more = warnings.length > 1 ? "（共 " + warnings.length + " 个目录）" : "";
+    parts.push("部分文件无法读取：" + scanIssueText(warnings[0]) + more);
+  }
+  if (parts.length) toast(parts.join("；"), 6500);
+}
+
+function invalidatePendingLoad(){
+  loadToken++;
+  cancelActiveScan();
 }
 
 async function loadSelected(keepScroll){
+  const token = ++loadToken;
+  cancelActiveScan();
   const paths = lib.folders.filter(p => lib.selection.has(p));
-  if (!paths.length){ setItems([], "", keepScroll); return; }
+  if (!paths.length){
+    if (token === loadToken){
+      setItems([], "", keepScroll);
+      renderSidebar();
+    }
+    return;
+  }
 
-  const missing = paths.filter(p => !lib.scans.has(p));
+  const online = paths.filter(p => !lib.offline.has(p));
+  const missing = online.filter(p => !lib.scans.has(p));
   if (missing.length){
+    const scanId = "scan-" + Date.now() + "-" + (++scanSeq);
+    activeScanId = scanId;
     showLoading("正在扫描 " + missing.length + " 个目录…");
     try {
-      const res = await HOST.scanMany(missing);
-      (res || []).forEach(r => lib.scans.set(r.root, r));
+      const batch = await HOST.scanMany(missing, scanId);
+      if (token === loadToken) applyScanBatch(batch);
+    } catch(e){
+      if (token === loadToken) toast("扫描失败：" + errorText(e));
     } finally {
-      hideLoading();
+      if (activeScanId === scanId) activeScanId = null;
+      if (token === loadToken) hideLoading();
     }
   }
 
-  const all = [];
+  /* 旧请求晚于新选择完成时，结果已在上方丢弃，这里也不再改界面 */
+  if (token !== loadToken) return;
+
+  let all = [];
   for (const p of paths){
+    if (lib.offline.has(p)) continue;
     const s = lib.scans.get(p);
-    if (s) all.push.apply(all, s.items);
+    if (s) all = all.concat(s.items);
   }
-  const label = paths.length === 1 ? basename(paths[0]) : paths.length + " 个目录";
+  const label = paths.length === 1
+    ? basename(paths[0])
+    : paths.length + " 个目录";
   el.empty.style.display = "none";
   setItems(all, label, keepScroll);
   renderSidebar();
@@ -523,9 +679,10 @@ function renderSidebar(){
   box.innerHTML = "";
   lib.folders.forEach(p => {
     const on = lib.selection.has(p);
+    const offline = lib.offline.has(p);
     const row = document.createElement("div");
-    row.className = "fitem" + (on ? " active" : "");
-    row.title = p;
+    row.className = "fitem" + (on ? " active" : "") + (offline ? " off" : "");
+    row.title = offline ? p + "\n目录当前离线；配置会保留，恢复后按 F5 重新扫描" : p;
 
     const cb = document.createElement("input");
     cb.type = "checkbox";
@@ -541,7 +698,7 @@ function renderSidebar(){
     const meta = document.createElement("div");
     meta.className = "fpath";
     const s = lib.scans.get(p);
-    meta.textContent = s ? s.items.length + " 个文件" : p;
+    meta.textContent = offline ? "目录离线 · 配置已保留" : (s ? s.items.length + " 个文件" : p);
     main.appendChild(nm);
     main.appendChild(meta);
 
@@ -551,8 +708,11 @@ function renderSidebar(){
     del.title = "从列表移除（不删除磁盘文件）";
     del.addEventListener("click", async e => {
       e.stopPropagation();
+      invalidatePendingLoad();
+      const saved = await queueLib(()=>HOST.lib.remove(p));
+      if (!saved) return;
       lib.scans.delete(p);
-      await queueLib(()=>HOST.lib.remove(p));
+      lib.offline.delete(p);
       renderSidebar();
       loadSelected(true);
     });
@@ -571,10 +731,14 @@ function renderSidebar(){
 }
 
 function toggleSelect(path, on){
+  const wasOffline = lib.offline.has(path);
   if (on) lib.selection.add(path); else lib.selection.delete(path);
   persistSelection();
   renderSidebar();
   loadSelected(true);
+  if (on && wasOffline){
+    refreshFolderStatus().then(changed => { if (changed) loadSelected(true); });
+  }
 }
 
 async function pickFolder(){
@@ -583,7 +747,11 @@ async function pickFolder(){
     if (!paths || !paths.length) return;
     // 多选时一次性并入库：只走一次 IPC、一次落盘，再统一重扫
     paths.forEach(p => lib.scans.delete(p));
-    await queueLib(()=>HOST.lib.addMany(paths));
+    invalidatePendingLoad();
+    const saved = await queueLib(()=>HOST.lib.addMany(paths));
+    if (!saved) return;
+    paths.forEach(p => lib.offline.delete(p));
+    await refreshFolderStatus();
     await loadSelected(false);
     renderSidebar();
     return;
@@ -617,6 +785,12 @@ async function rescan(keepScroll){
     return;
   }
   lib.folders.forEach(p => { if (lib.selection.has(p)) lib.scans.delete(p); });
+  showLoading("正在检查目录…");
+  try {
+    await refreshFolderStatus();
+  } finally {
+    hideLoading();
+  }
   await loadSelected(keepScroll !== false);
 }
 
@@ -725,13 +899,135 @@ function applyView(){
 }
 
 let renderToken = 0;
-function render(){
+const VIRTUAL_OVERSCAN = 700;
+const virtual = { groups: [], cols: 1, cell: 150, gap: 4, raf: 0 };
+
+function clearMountedTiles(){
+  for (const tile of state.tiles.values()){
+    thumbObs.unobserve(tile);
+  }
+  state.tiles.clear();
+  stopPreview();
+}
+
+function unmountTile(group, index){
+  const tile = group.tiles.get(index);
+  if (!tile) return;
+  group.tiles.delete(index);
+  thumbObs.unobserve(tile);
+  state.tiles.delete(tile._item);
+  if (state.previewing && state.previewing.tile === tile) stopPreview();
+  tile.remove();
+}
+
+function mountTile(group, index){
+  const item = group.items[index];
+  const col = index % virtual.cols;
+  const row = Math.floor(index / virtual.cols);
+  const step = virtual.cell + virtual.gap;
+  const tile = makeTile(item);
+  tile.style.left = col * step + "px";
+  tile.style.top = row * step + "px";
+  tile.style.width = virtual.cell + "px";
+  tile.style.height = virtual.cell + "px";
+  group.grid.appendChild(tile);
+  group.tiles.set(index, tile);
+}
+
+/* 只保留视口上下 overscan 范围内的瓦片；分组和 sticky 标题仍按正常文档流排列 */
+function updateVirtualTiles(){
+  if (!virtual.groups.length) return;
+  const scrollTop = el.content.scrollTop;
+  const viewTop = scrollTop - VIRTUAL_OVERSCAN;
+  const viewBottom = scrollTop + el.content.clientHeight + VIRTUAL_OVERSCAN;
+  const step = virtual.cell + virtual.gap;
+
+  for (const g of virtual.groups){
+    if (g.top > viewBottom || g.top + g.height < viewTop){
+      for (const idx of [...g.tiles.keys()]) unmountTile(g, idx);
+      continue;
+    }
+
+    const localTop = viewTop - g.gridTop;
+    const localBottom = viewBottom - g.gridTop;
+    const firstRow = Math.max(0, Math.floor(localTop / step));
+    const lastRow = Math.min(g.rows - 1, Math.floor(localBottom / step));
+    const start = firstRow * virtual.cols;
+    const end = Math.min(g.items.length, (lastRow + 1) * virtual.cols);
+
+    for (const idx of [...g.tiles.keys()]){
+      if (idx < start || idx >= end) unmountTile(g, idx);
+    }
+    for (let idx = start; idx < end; idx++){
+      if (!g.tiles.has(idx)) mountTile(g, idx);
+    }
+  }
+  pruneThumbQueue();
+}
+
+function scheduleVirtualUpdate(){
+  if (virtual.raf) return;
+  virtual.raf = requestAnimationFrame(()=>{
+    virtual.raf = 0;
+    updateVirtualTiles();
+  });
+}
+
+function measureVirtualGroups(){
+  const contentRect = el.content.getBoundingClientRect();
+  const scrollTop = el.content.scrollTop;
+  for (const g of virtual.groups){
+    const rect = g.node.getBoundingClientRect();
+    const gridRect = g.grid.getBoundingClientRect();
+    g.top = rect.top - contentRect.top + scrollTop;
+    g.gridTop = gridRect.top - contentRect.top + scrollTop;
+    g.height = rect.height;
+  }
+}
+
+function captureVisibleAnchor(){
+  const contentRect = el.content.getBoundingClientRect();
+  let best = null;
+  let bestTop = Infinity;
+  for (const tile of state.tiles.values()){
+    if (!tile.isConnected) continue;
+    const rect = tile.getBoundingClientRect();
+    if (rect.bottom <= contentRect.top + 4) continue;
+    if (rect.top < bestTop){
+      bestTop = rect.top;
+      best = tile._item;
+    }
+  }
+  return best;
+}
+
+function scrollToItem(item){
+  for (const g of virtual.groups){
+    const index = g.items.indexOf(item);
+    if (index < 0) continue;
+    const row = Math.floor(index / virtual.cols);
+    const y = g.gridTop + row * (virtual.cell + virtual.gap);
+    el.content.scrollTop = Math.max(0, y - 64);
+    return true;
+  }
+  return false;
+}
+
+function render(options){
+  const keepAnchor = !!(options && options.keepAnchor);
+  const anchor = keepAnchor ? captureVisibleAnchor() : null;
   const token = ++renderToken;
   const v = applyView();
+  const width = Math.max(1, el.groups.clientWidth || el.content.clientWidth - 28);
+
+  resetThumbJobs();
+  clearMountedTiles();
+  virtual.groups = [];
+  el.groups.classList.remove("virtual");
   el.groups.innerHTML = "";
-  state.tiles.clear();
 
   if (!v.length){
+    el.content.scrollTop = 0;
     el.groups.innerHTML = '<div style="padding:80px 0;text-align:center;color:var(--dim)">没有匹配的文件</div>';
     return;
   }
@@ -749,26 +1045,47 @@ function render(){
     groups.push({ key:"all", label:"全部文件", items:v });
   }
 
-  let gi = 0;
-  const step = ()=>{
-    if (token !== renderToken) return;
-    if (gi >= groups.length) return;
-    const g = groups[gi++];
+  const target = Math.max(90, Number(el.zoom.value) || 150);
+  const gap = virtual.gap;
+  const cols = Math.max(1, Math.floor((width + gap) / (target + gap)));
+  const cell = Math.max(1, (width - gap * (cols - 1)) / cols);
+  virtual.cols = cols;
+  virtual.cell = cell;
+
+  const fragment = document.createDocumentFragment();
+  for (const group of groups){
+    const node = document.createElement("section");
+    node.className = "vgroup";
     const head = document.createElement("div");
     head.className = "group-head";
-    head.innerHTML = escapeHtml(g.label) + " <span>" + g.items.length + "</span>";
+    head.innerHTML = escapeHtml(group.label) + " <span>" + group.items.length + "</span>";
     const grid = document.createElement("div");
-    grid.className = "grid";
-    for (const it of g.items) grid.appendChild(makeTile(it));
-    el.groups.appendChild(head);
-    el.groups.appendChild(grid);
-    requestAnimationFrame(step);
-  };
-  step();
+    grid.className = "grid vgrid";
+    const rows = Math.ceil(group.items.length / cols);
+    grid.style.height = Math.max(0, rows * cell + Math.max(0, rows - 1) * gap) + "px";
+    node.appendChild(head);
+    node.appendChild(grid);
+    fragment.appendChild(node);
+    virtual.groups.push({
+      key: group.key, items: group.items, node, grid,
+      rows, top: 0, gridTop: 0, height: 0, tiles: new Map()
+    });
+  }
+  el.groups.appendChild(fragment);
+  el.groups.classList.add("virtual");
+
+  /* 分组布局固定后先量一次位置，滚动时不再对每一组做 getBoundingClientRect */
+  el.content.scrollTop = 0;
+  measureVirtualGroups();
+  if (anchor) scrollToItem(anchor);
+  updateVirtualTiles();
+
+  if (token !== renderToken) return;
 }
 
 /* ---------------- 缩略图：磁盘缓存 + 懒加载 ---------------- */
 const thumbQ = [];
+const thumbJobs = new Map();
 let thumbActive = 0;
 const THUMB_PARALLEL = 3;
 const DIRECT_EXT = new Set(["gif", "svg", "avif", "jxl"]);   // 交给浏览器直接渲染更合适
@@ -780,6 +1097,15 @@ const thumbObs = new IntersectionObserver((entries)=>{
     loadThumb(e.target);
   }
 }, { root: el.content, rootMargin: "600px 0px" });
+
+function resetThumbJobs(){
+  for (const job of thumbJobs.values()){
+    job.cancelled = true;
+    job.waiters.length = 0;
+  }
+  thumbJobs.clear();
+  thumbQ.length = 0;
+}
 
 function makeTile(item){
   const t = document.createElement("div");
@@ -821,33 +1147,92 @@ function showPlaceholder(tile, item, msg){
   tile.appendChild(ph);
 }
 
-function queueThumb(item, cb){
-  thumbQ.push({ item, cb });
+function queueThumb(tile, item, cb){
+  const key = thumbKey(item);
+  const existing = thumbJobs.get(key);
+  if (existing && !existing.cancelled){
+    existing.waiters.push(cb);
+    return;
+  }
+  const job = { key, item, tile, waiters: [cb], cancelled: false };
+  thumbJobs.set(key, job);
+  thumbQ.push(job);
   pumpThumb();
 }
-function pumpThumb(){
-  while (thumbActive < THUMB_PARALLEL && thumbQ.length){
-    const job = thumbQ.shift();
-    thumbActive++;
-    genThumb(job.item)
-      .then(res => job.cb(res))
-      .catch(() => job.cb(null))
-      .finally(()=>{ thumbActive--; pumpThumb(); });
+
+/* 快速滚动时，已经离开 DOM 的瓦片不应继续排在前面的队列里浪费解码 */
+function pruneThumbQueue(){
+  for (let i = thumbQ.length - 1; i >= 0; i--){
+    const job = thumbQ[i];
+    if (job.tile && job.tile.isConnected) continue;
+    job.cancelled = true;
+    job.waiters.length = 0;
+    if (thumbJobs.get(job.key) === job) thumbJobs.delete(job.key);
+    thumbQ.splice(i, 1);
   }
 }
 
-async function genThumb(item){
-  const cached = thumbStore.get(item.path);
+function pumpThumb(){
+  while (thumbActive < THUMB_PARALLEL && thumbQ.length){
+    const job = thumbQ.shift();
+    if (job.cancelled || !job.waiters.length) continue;
+    thumbActive++;
+    genThumb(job.item, ()=>job.cancelled)
+      .then(res => {
+        const value = job.cancelled ? null : res;
+        for (const cb of job.waiters){
+          try { cb(value); } catch(e){}
+        }
+      })
+      .catch(()=>{
+        for (const cb of job.waiters){
+          try { cb(null); } catch(e){}
+        }
+      })
+      .finally(()=>{
+        if (thumbJobs.get(job.key) === job) thumbJobs.delete(job.key);
+        thumbActive--;
+        pumpThumb();
+      });
+  }
+}
+
+/* 视频抽帧也算一个队列任务：否则 3 并发只限制了 IPC 查询，真正的解码仍在队列外并发 */
+async function genVideoThumb(item, isCancelled){
+  if (isCancelled()) return null;
+  const res = await genPoster(item, isCancelled);
+  if (isCancelled() || !res || !res.poster) return null;
+
+  item._dur = res.duration;
+  item._w = res.w;
+  item._h = res.h;
+  let url = res.poster;
+
+  if (HOST && HOST.saveThumb){
+    try {
+      const saved = await HOST.saveThumb(item.path, item.mtime, item.size, res.poster, res.duration);
+      if (saved && saved.path) url = HOST.mediaUrl(saved.path);
+    } catch(e){}
+  }
+  if (isCancelled()) return null;
+  const value = { url, dur: res.duration };
+  setCachedThumb(item, value);
+  return value;
+}
+
+async function genThumb(item, isCancelled){
+  const cached = getCachedThumb(item);
   if (cached) return cached;
 
   if (HOST && HOST.thumb){
     const r = await HOST.thumb(item.path, item.mtime, item.size, item.kind);
     if (r){
       const v = { url: HOST.mediaUrl(r.path), dur: r.dur || 0 };
-      thumbStore.set(item.path, v);
+      setCachedThumb(item, v);
       return v;
     }
   }
+  if (item.kind === "video") return genVideoThumb(item, isCancelled);
   return null;
 }
 
@@ -856,7 +1241,7 @@ function loadThumb(tile){
   const img = tile._img;
   if (!img || !img.isConnected) return;
 
-  const cached = thumbStore.get(item.path);
+  const cached = getCachedThumb(item);
   if (cached){
     img.src = cached.url;
     if (cached.dur && !item._dur){
@@ -866,9 +1251,12 @@ function loadThumb(tile){
     return;
   }
 
+  /* 网页模式没有 Rust 缩略图：普通图片直接回退到原始 blob URL，至少保证可见 */
+  if (!DESKTOP && item.kind === "image"){ img.src = urlOf(item); return; }
+
   if (DIRECT_EXT.has(item.ext)){ img.src = urlOf(item); return; }
 
-  queueThumb(item, (res)=>{
+  queueThumb(tile, item, (res)=>{
     if (!img.isConnected) return;
     if (res){
       img.src = res.url;
@@ -878,28 +1266,8 @@ function loadThumb(tile){
       }
       return;
     }
-    if (item.kind === "video"){ videoFrameFallback(tile, item, img); return; }
-    showPlaceholder(tile, item, "无法解码");
+    showPlaceholder(tile, item, item.kind === "video" ? "预览暂不可用" : "无法解码");
   });
-}
-
-/* 视频没有 Rust 侧解码能力，先由网页抽帧，再把结果交给 Rust 落盘 */
-function videoFrameFallback(tile, item, img){
-  const fail = ()=>showPlaceholder(tile, item, "预览暂不可用");
-  genPoster(item).then(res=>{
-    /* 抽不到有效帧就不落盘：宁可不缓存，也不要再存一张纯黑图 */
-    if (!res || !res.poster){ fail(); return; }
-    item._poster = res.poster;
-    item._dur = res.duration;
-    item._w = res.w;
-    item._h = res.h;
-    thumbStore.set(item.path, { url: res.poster, dur: res.duration });
-    if (img.isConnected) img.src = res.poster;
-    if (res.duration) addBadge(tile, fmtDur(res.duration));
-    if (HOST && HOST.saveThumb){
-      HOST.saveThumb(item.path, item.mtime, item.size, res.poster, res.duration).catch(()=>{});
-    }
-  }).catch(fail);
 }
 
 function addBadge(tile, text){
@@ -979,7 +1347,7 @@ function posterTimes(dur){
   return out;
 }
 
-async function genPoster(item){
+async function genPoster(item, isCancelled){
   const v = document.createElement("video");
   v.muted = true; v.playsInline = true; v.preload = "auto";
   /* asset 协议与页面不同源，不声明 CORS 画布会被污染、toDataURL 直接抛错 */
@@ -996,6 +1364,7 @@ async function genPoster(item){
 
   const alive = { ok: true };
   const guard = setTimeout(()=>{ alive.ok = false; }, POSTER_TIMEOUT);
+  const aborted = ()=>!alive.ok || !!(isCancelled && isCancelled());
   const cleanup = ()=>{
     clearTimeout(guard);
     v.removeAttribute("src");
@@ -1007,14 +1376,16 @@ async function genPoster(item){
     const reading = waitEvent(v, "loadeddata", 8000);
     v.src = urlOf(item);
     await reading;
+    if (aborted()) return null;
 
     const dur = isFinite(v.duration) ? v.duration : 0;
     let best = null;
 
     for (const t of posterTimes(dur)){
-      if (!alive.ok) return null;
+      if (aborted()) return null;
       await seekVideoTo(v, t);
       await waitFrame(v);
+      if (aborted()) return null;
 
       const w = v.videoWidth, h = v.videoHeight;
       if (!w || !h) continue;
@@ -1043,12 +1414,12 @@ async function genPoster(item){
       if (!best || score > best.score) best = { t, score, hi, mean: sum / total };
     }
 
-    if (!best) return null;
-    if (!alive.ok) return null;
+    if (!best || aborted()) return null;
 
     /* 回到得分最高的时间点，全尺寸渲染一次 */
     await seekVideoTo(v, best.t);
     await waitFrame(v);
+    if (aborted()) return null;
     const w = v.videoWidth, h = v.videoHeight;
     if (!w || !h) return null;
 
@@ -1353,9 +1724,31 @@ el.fileInput.addEventListener("change", ()=>{
 el.search.addEventListener("input", ()=>{ clearTimeout(el.search._t); el.search._t = setTimeout(render, 180); });
 el.filter.addEventListener("change", render);
 el.sort.addEventListener("change", render);
+
+let layoutTimer = 0;
+function scheduleLayout(keepAnchor){
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(()=>{
+    if (state.view.length) render({ keepAnchor: !!keepAnchor });
+  }, 120);
+}
+el.content.addEventListener("scroll", scheduleVirtualUpdate, { passive: true });
 el.zoom.addEventListener("input", ()=>{
   document.documentElement.style.setProperty("--tile", el.zoom.value + "px");
+  scheduleLayout(true);
 });
+window.addEventListener("resize", ()=>scheduleLayout(true));
+
+/* 侧边栏过渡期间宽度会连续变化，ResizeObserver 在最终尺寸稳定后重排一次 */
+let lastContentWidth = 0;
+if (typeof ResizeObserver === "function"){
+  new ResizeObserver(entries=>{
+    const width = Math.round(entries[0].contentRect.width);
+    if (Math.abs(width - lastContentWidth) < 2) return;
+    lastContentWidth = width;
+    if (state.view.length) scheduleLayout(true);
+  }).observe(el.content);
+}
 
 el.lbClose.addEventListener("click", closeLightbox);
 el.lbPrev.addEventListener("click", ()=>{ if (state.lbIndex > 0) showAt(state.lbIndex - 1); });
@@ -1458,9 +1851,11 @@ el.lbRaw.addEventListener("click", async ()=>{
   }
 });
 
-el.lbReveal.addEventListener("click", ()=>{
+el.lbReveal.addEventListener("click", async ()=>{
   const item = state.view[state.lbIndex];
-  if (item && DESKTOP) HOST.reveal(item.path);
+  if (!item || !DESKTOP) return;
+  const err = await HOST.reveal(item.path);
+  if (err) toast("无法定位文件：" + err);
 });
 
 /* 点空白处关闭；刚拖拽完的那一次点击不算 */
@@ -1538,6 +1933,7 @@ if (DESKTOP){
   el.btnAddFolder.addEventListener("click", pickFolder);
   el.sidebarToggle.addEventListener("click", ()=>{
     el.sidebar.classList.toggle("hidden");
+    scheduleLayout(true);
   });
 
   HOST.onMenu((action, delta)=>{
@@ -1547,8 +1943,13 @@ if (DESKTOP){
       const next = Math.min(320, Math.max(90, Number(el.zoom.value) + delta));
       el.zoom.value = next;
       document.documentElement.style.setProperty("--tile", next + "px");
+      scheduleLayout(true);
     }
   });
+
+  if (HOST.onScanProgress){
+    HOST.onScanProgress(handleScanProgress).catch(()=>{});
+  }
 
   (async ()=>{
     try {
@@ -1557,12 +1958,15 @@ if (DESKTOP){
       renderSidebar();
       if (lib.selection.size){
         showLoading("正在恢复上次的目录…");
+        await refreshFolderStatus();
         await loadSelected(false);
         hideLoading();
       } else {
         setItems([], "", false);
+        refreshFolderStatus();
       }
     } catch(e){
+      toast("无法读取目录库：" + errorText(e), 6500);
       setItems([], "", false);
     }
   })();
