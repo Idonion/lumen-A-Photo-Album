@@ -1150,6 +1150,78 @@ fn open_path(_app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 弹出 Windows 原生「打开方式」对话框，让用户临时选一个程序打开该文件。
+/// 不修改文件关联，也不写注册表。
+#[tauri::command]
+async fn open_with(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = authorize_media_path(&path)?;
+    if target.is_dir() {
+        return Err("「打开方式」仅适用于文件".into());
+    }
+    // 必须用用户给的原始路径：canonicalize 在 Windows 上会带 `\\?\` 前缀，
+    // 部分 shell 接口不认这种扩展路径，对话框会静默不出现。
+    let launch = path;
+
+    // 带上主窗口句柄，否则对话框可能弹到 Lumen 窗口后面，看起来像「没反应」。
+    // 句柄转成 isize 传进阻塞线程：裸指针不是 Send，窗口句柄只是个整数值。
+    #[cfg(windows)]
+    let parent = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let parent = 0isize;
+
+    // SHOpenWithDialog 在用户关掉对话框前不会返回，放到阻塞线程避免卡住 IPC 主线程
+    tauri::async_runtime::spawn_blocking(move || shell_open_with_dialog(Path::new(&launch), parent))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// `SHOpenWithDialog`：Windows Vista 起专门用于「打开方式」的接口，支持 Unicode 路径。
+/// 不用 `ShellExecuteW("openas")`（部分文件类型返回 SE_ERR_NOASSOC），
+/// 也不用 `rundll32 shell32.dll,OpenAs_RunDLL`（ANSI 入口，中文路径易失效，且常被安全软件拦）。
+#[cfg(windows)]
+fn shell_open_with_dialog(path: &Path, parent: isize) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        SHOpenWithDialog, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
+    };
+
+    let file: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0u16))
+        .collect();
+    let info = OPENASINFO {
+        pcszFile: file.as_ptr(),
+        pcszClass: std::ptr::null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+    };
+
+    let hwnd = parent as *mut std::ffi::c_void;
+    let hr = unsafe { SHOpenWithDialog(hwnd, &info) };
+    if hr >= 0 {
+        return Ok(());
+    }
+
+    // 用户在对话框里点了取消，不算失败
+    const HR_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+    if hr == HR_CANCELLED {
+        return Ok(());
+    }
+    Err(format!(
+        "系统没有打开「打开方式」对话框（HRESULT 0x{:08X}）",
+        hr as u32
+    ))
+}
+
+#[cfg(not(windows))]
+fn shell_open_with_dialog(_path: &Path, _parent: isize) -> Result<(), String> {
+    Err("「打开方式」目前仅实现了 Windows 分支".into())
+}
+
 fn main() {
     install_panic_log();
 
@@ -1181,7 +1253,8 @@ fn main() {
             thumb,
             save_thumb,
             reveal,
-            open_path
+            open_path,
+            open_with
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lumen");

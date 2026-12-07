@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "1.2.0"
+version = "1.2.2"
 description = "Lumen - 本地图片视频相册"
 edition = "2021"
 rust-version = "1.92"
@@ -17,6 +17,9 @@ rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico", "tiff"] }
 kamadak-exif = "0.6"
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell"] }
 
 [profile.release]
 codegen-units = 4

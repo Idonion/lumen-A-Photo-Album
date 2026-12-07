@@ -194,6 +194,22 @@ select{font:inherit;color:var(--text);background:var(--panel);border:1px solid v
   transition:opacity .22s,transform .22s;max-width:70vw;text-align:center;
 }
 #toast.on{opacity:1;transform:translate(-50%,0)}
+/* 右键菜单：固定定位 + 视口内自动避让，深色主题下与侧边栏面板保持一致 */
+#ctxmenu{
+  position:fixed;z-index:320;min-width:190px;padding:5px;
+  background:#1e1f25;border:1px solid #3a3a45;border-radius:10px;
+  box-shadow:0 18px 46px rgba(0,0,0,.62);
+  font-size:13px;color:var(--text);
+}
+#ctxmenu .ctx-item{
+  display:flex;align-items:center;gap:14px;
+  padding:7px 10px;border-radius:6px;cursor:pointer;white-space:nowrap;
+  transition:background .1s,color .1s;
+}
+#ctxmenu .ctx-item:hover{background:#2b2c35}
+#ctxmenu .ctx-item.disabled{color:var(--dim);cursor:default;background:none}
+#ctxmenu .ctx-hint{margin-left:auto;font-size:11px;color:var(--dim)}
+#ctxmenu .ctx-sep{height:1px;margin:4px 6px;background:#2e2e37}
 #loading{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
   display:none;flex-direction:column;align-items:center;gap:14px;color:var(--muted);font-size:13px;
@@ -329,6 +345,10 @@ const HOST = TAURI ? (function(){
       try { await invoke("open_path", { path: p }); return null; }
       catch (e) { return String(e); }
     },
+    openWith: async (p) => {
+      try { await invoke("open_with", { path: p }); return null; }
+      catch (e) { return String(e); }
+    },
     mediaUrl: (p) => toUrl(p),
     onFolderUpdated: () => {},
     onMenu: () => {}
@@ -372,6 +392,145 @@ function toast(msg, ms){
 function errorText(e){
   if (typeof e === "string") return e;
   return (e && e.message) ? String(e.message) : String(e);
+}
+
+/* ---------------- 右键菜单 ---------------- */
+let ctxEl = null;
+let ctxOff = null;
+
+function closeContextMenu(){
+  if (!ctxEl) return;
+  ctxEl.remove();
+  ctxEl = null;
+  if (ctxOff){
+    window.removeEventListener("mousedown", ctxOff.down, true);
+    window.removeEventListener("keydown", ctxOff.key, true);
+    window.removeEventListener("resize", ctxOff.blur);
+    window.removeEventListener("blur", ctxOff.blur);
+    el.content.removeEventListener("scroll", ctxOff.blur, true);
+    ctxOff = null;
+  }
+}
+
+function openContextMenu(x, y, items){
+  closeContextMenu();
+  const menu = document.createElement("div");
+  menu.id = "ctxmenu";
+
+  for (const it of items){
+    if (it === "-"){
+      const sep = document.createElement("div");
+      sep.className = "ctx-sep";
+      menu.appendChild(sep);
+      continue;
+    }
+    const row = document.createElement("div");
+    row.className = "ctx-item" + (it.disabled ? " disabled" : "");
+    const label = document.createElement("span");
+    label.textContent = it.label;
+    row.appendChild(label);
+    if (it.hint){
+      const hint = document.createElement("span");
+      hint.className = "ctx-hint";
+      hint.textContent = it.hint;
+      row.appendChild(hint);
+    }
+    if (!it.disabled){
+      row.addEventListener("click", ev=>{
+        ev.stopPropagation();
+        closeContextMenu();
+        try {
+          const r = it.run();
+          if (r && r.catch) r.catch(e=>toast(errorText(e)));
+        } catch(e){ toast(errorText(e)); }
+      });
+    } else {
+      row.addEventListener("click", ev=>ev.stopPropagation());
+    }
+    menu.appendChild(row);
+  }
+
+  // 先按视口外的位置挂载再量尺寸，避免菜单在右下角溢出后被截断
+  menu.style.left = "-9999px";
+  menu.style.top = "-9999px";
+  document.body.appendChild(menu);
+  const r = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8));
+  menu.style.left = left + "px";
+  menu.style.top = top + "px";
+  ctxEl = menu;
+
+  // 点击别处、Esc、窗口变化、内容滚动都关掉，避免菜单跟着页面漂移
+  const down = (ev)=>{ if (ctxEl && !ctxEl.contains(ev.target)) closeContextMenu(); };
+  const key = (ev)=>{ if (ev.key === "Escape"){ ev.stopPropagation(); closeContextMenu(); } };
+  const blur = ()=>closeContextMenu();
+  ctxOff = { down, key, blur };
+  window.addEventListener("mousedown", down, true);
+  window.addEventListener("keydown", key, true);
+  window.addEventListener("resize", blur);
+  window.addEventListener("blur", blur);
+  el.content.addEventListener("scroll", blur, true);
+}
+
+function itemMenuItems(item, opts){
+  const items = [];
+  if (!opts || !opts.inLightbox) items.push({ label: "查看大图", run: ()=>openLightbox(item) });
+  if (!DESKTOP) return items;
+  if (items.length) items.push("-");
+  items.push({
+    label: "用资源管理器打开",
+    run: async ()=>{
+      const err = await HOST.reveal(item.path);
+      if (err) toast("无法定位文件：" + err);
+    }
+  });
+  items.push({
+    label: "打开方式…",
+    hint: "选择程序",
+    run: async ()=>{
+      if (!HOST.openWith) return toast("当前版本不支持「打开方式」");
+      const err = await HOST.openWith(item.path);
+      if (err) toast("无法打开：" + err);
+    }
+  });
+  return items;
+}
+
+function folderMenuItems(path){
+  const offline = lib.offline.has(path);
+  const items = [
+    {
+      label: "用资源管理器打开",
+      disabled: !DESKTOP || offline,
+      run: async ()=>{
+        const err = await HOST.openPath(path);
+        if (err) toast("无法打开目录：" + err);
+      }
+    },
+    {
+      label: "在资源管理器中显示",
+      disabled: !DESKTOP || offline,
+      run: async ()=>{
+        const err = await HOST.reveal(path);
+        if (err) toast("无法定位目录：" + err);
+      }
+    },
+    "-",
+    {
+      label: "重新扫描此目录",
+      hint: offline ? "重试连接" : "",
+      disabled: !DESKTOP,
+      run: ()=>rescanFolder(path)
+    },
+    {
+      label: "从列表移除",
+      hint: "不删文件",
+      run: ()=>removeFolder(path)
+    }
+  ];
+  if (offline) items[0].hint = "目录离线";
+  return items;
 }
 function extOf(name){
   const i = name.lastIndexOf(".");
@@ -708,16 +867,15 @@ function renderSidebar(){
     del.title = "从列表移除（不删除磁盘文件）";
     del.addEventListener("click", async e => {
       e.stopPropagation();
-      invalidatePendingLoad();
-      const saved = await queueLib(()=>HOST.lib.remove(p));
-      if (!saved) return;
-      lib.scans.delete(p);
-      lib.offline.delete(p);
-      renderSidebar();
-      loadSelected(true);
+      await removeFolder(p);
     });
 
     row.addEventListener("click", () => toggleSelect(p, !lib.selection.has(p)));
+    row.addEventListener("contextmenu", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      openContextMenu(e.clientX, e.clientY, folderMenuItems(p));
+    });
     row.appendChild(cb);
     row.appendChild(main);
     row.appendChild(del);
@@ -792,6 +950,35 @@ async function rescan(keepScroll){
     hideLoading();
   }
   await loadSelected(keepScroll !== false);
+}
+
+/* 单个目录重扫：不改变勾选状态，未勾选时只刷新侧边栏的文件计数。
+   离线目录也允许重试——移动硬盘重新插上后，这次扫描就能把离线标记清掉 */
+async function rescanFolder(path){
+  if (!DESKTOP || !HOST.lib){
+    toast("网页模式下无法自动重扫，请重新选择文件夹");
+    return;
+  }
+  lib.scans.delete(path);
+  const scanId = "scan-" + Date.now() + "-" + (++scanSeq);
+  try {
+    const batch = await HOST.scanMany([path], scanId);
+    applyScanBatch(batch);
+  } catch(e){
+    toast("扫描失败：" + errorText(e));
+  }
+  renderSidebar();
+  if (lib.selection.has(path)) await loadSelected(true);
+}
+
+async function removeFolder(path){
+  invalidatePendingLoad();
+  const saved = await queueLib(()=>HOST.lib.remove(path));
+  if (!saved) return;
+  lib.scans.delete(path);
+  lib.offline.delete(path);
+  renderSidebar();
+  loadSelected(true);
 }
 
 /* 浏览器模式：递归读取目录句柄 */
@@ -1129,6 +1316,11 @@ function makeTile(item){
   }
 
   t.addEventListener("click", ()=>openLightbox(item));
+  t.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    openContextMenu(e.clientX, e.clientY, itemMenuItems(item));
+  });
   t._item = item;
   t._img = img;
   state.tiles.set(item, t);
@@ -1862,6 +2054,15 @@ el.lbReveal.addEventListener("click", async ()=>{
 el.lbView.addEventListener("click", (e)=>{
   if (lbv.dragged){ lbv.dragged = false; return; }
   if (e.target === el.lbView) closeLightbox();
+});
+
+/* 灯箱里也支持右键：同一份菜单，但不再重复「查看大图」 */
+el.lbStage.addEventListener("contextmenu", (e)=>{
+  const item = state.view[state.lbIndex];
+  if (!item) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openContextMenu(e.clientX, e.clientY, itemMenuItems(item, { inLightbox: true }));
 });
 
 document.addEventListener("keydown", (e)=>{
